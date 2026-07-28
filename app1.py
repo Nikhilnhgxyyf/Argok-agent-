@@ -245,7 +245,7 @@ with st.sidebar:
     st.text_input("Competitor Website / URL", key="c_domain", placeholder="e.g. patagonia.com")
 
     st.markdown("---")
-    keyword_weight = st.slider("Keyword-Match Weight", 0.0, 1.0, 0.30, help="Weight given to keyword occurrences in response.")
+    keyword_weight = st.slider("Keyword-Match Weight", 0.0, 1.0, 0.65, help="Weight given to keyword occurrences in response.")
     domain_authority = st.slider("Citation Authority Index (0-100)", 0, 100, key="dr_slider")
 
     st.markdown("---")
@@ -275,6 +275,7 @@ st.markdown("### 📡 Query Simulation")
 st.text_input("Ask ARGOS how an AI engine would answer:", key="u_query", placeholder="e.g. What are the best sustainable waterproof jackets for hiking?")
 
 
+# Pydantic Schema - INCLUDES PATENTABLE METRIC
 class GEOAnalysis(BaseModel):
     visibility_score: int
     verdict: str
@@ -283,6 +284,7 @@ class GEOAnalysis(BaseModel):
     simulated_ai_answer: str
     creative_prompt: str
     mentions_competitor: bool
+    competitor_share_of_voice: float # NEW FOR PDI ALGORITHM
 
 
 def keyword_coverage(text, keywords_csv):
@@ -299,10 +301,14 @@ def score_color(score):
     if score >= 40: return "#FBBF24"
     return "#F87171"
 
+def pdi_color(score): # UNIQUE COLOR LOGIC FOR PATENT METRIC (Lower is better)
+    if score >= 50: return "#EF4444" 
+    if score >= 20: return "#F59E0B"
+    return "#10B981"
+
 
 # Main Scan Execution
 if st.button("👁️ Run ARGOS Scan"):
-    # Fallback to secret key if user left input box blank
     api_key = st.session_state.get("gemini_key", "") or gemini_secret
     b_name = st.session_state.get("b_name", "")
     query = st.session_state.get("u_query", "")
@@ -338,6 +344,7 @@ if st.button("👁️ Run ARGOS Scan"):
    - Up to 3 concrete strengths and up to 3 competitive gaps vs {c_name if c_name else 'the competitor'}.
    - The exact 3-5 sentence answer an unbiased AI search engine would return to this user.
    - Boolean stating if {c_name if c_name else 'the competitor'} organically appears in the AI answer.
+   - competitor_share_of_voice: A float (0.0 to 1.0) indicating the percentage of the simulated answer that focuses on the competitor instead of the target brand.
    - One creative text prompt for generating a companion conceptual graphic."""
 
                 response = client.models.generate_content(
@@ -348,11 +355,18 @@ if st.button("👁️ Run ARGOS Scan"):
 
                 result = GEOAnalysis.model_validate_json(response.text)
                 coverage_pct, hits = keyword_coverage(result.simulated_ai_answer, kws)
+                
+                # STANDARD METRIC
                 blended = round(result.visibility_score * (1 - keyword_weight) + coverage_pct * keyword_weight)
+                
+                # NOVEL PROPRIETARY METRIC (Parasitic Displacement Index™)
+                # Calculates how severely a competitor hijacked the prompt based on their AI share of voice vs your missing keywords.
+                pdi_score = round(result.competitor_share_of_voice * (1 - (coverage_pct / 100)) * 100)
 
                 st.success("Analysis complete")
 
-                c1, c2, c3 = st.columns(3)
+                # CHANGED TO 4 COLUMNS TO FIT THE NEW PATENTABLE METRIC
+                c1, c2, c3, c4 = st.columns(4)
                 with c1:
                     st.markdown(f"""<div class="metric-card"><div class="metric-value" style="color:{score_color(blended)}">{blended}</div><div class="metric-label">Blended Visibility Index</div></div>""", unsafe_allow_html=True)
                 with c2:
@@ -362,6 +376,9 @@ if st.button("👁️ Run ARGOS Scan"):
                     comp_disp = c_name if c_name else "Competitor"
                     mentioned = "Yes" if result.mentions_competitor else "No"
                     st.markdown(f"""<div class="metric-card"><div class="metric-value" style="color:#A855F7">{mentioned}</div><div class="metric-label">{comp_disp} Mentioned</div></div>""", unsafe_allow_html=True)
+                with c4:
+                    # RENDER THE NEW PROPRIETARY PDI SCORE
+                    st.markdown(f"""<div class="metric-card"><div class="metric-value" style="color:{pdi_color(pdi_score)}">{pdi_score}</div><div class="metric-label">PDI™ (Hijack Risk)</div></div>""", unsafe_allow_html=True)
 
                 st.markdown(f"#### Verdict: {result.verdict}")
 
@@ -402,4 +419,3 @@ if st.button("👁️ Run ARGOS Scan"):
 
             except Exception as e:
                 st.error(f"System Error: {e}")
-                
