@@ -1,4 +1,3 @@
-
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
@@ -204,16 +203,22 @@ def fetch_dr_callback():
         st.session_state.status_msg = ("warning", "Please enter a Brand Website first.")
 
 
-# UI Layout Header
-col1, col2 = st.columns([1, 7])
-with col1:
-    st.markdown("""<div class="eye-wrap"><div class="eye-ring"></div><div class="eye-core"></div></div>""", unsafe_allow_html=True)
-with col2:
-    st.markdown('<div class="argos-title">ARGOS</div>', unsafe_allow_html=True)
-    st.markdown('<div class="argos-sub">Autonomous GEO &amp; Brand Visibility Agent</div>', unsafe_allow_html=True)
-    st.markdown('<div class="status-pill"><span class="status-dot"></span> System Online</div>', unsafe_allow_html=True)
+# UI Layout Header (FIXED OVERLAP ISSUE)
+st.markdown("""
+<div style="position: relative; padding: 15px 0 20px 0; z-index: 0;">
+    <div class="eye-wrap" style="position: absolute; left: 10px; top: 15px; z-index: -1;">
+        <div class="eye-ring"></div>
+        <div class="eye-core"></div>
+    </div>
+    <div style="padding-left: 120px;">
+        <div class="argos-title">ARGOS</div>
+        <div class="argos-sub" style="margin-top: 8px;">Autonomous GEO &amp; Brand Visibility Agent</div>
+        <div class="status-pill"><span class="status-dot"></span> System Online</div>
+    </div>
+</div>
+<br>
+""", unsafe_allow_html=True)
 
-st.markdown("<br>", unsafe_allow_html=True)
 
 # Sidebar Controls
 with st.sidebar:
@@ -397,4 +402,4 @@ if st.button("👁️ Run ARGOS Scan"):
 
             except Exception as e:
                 st.error(f"System Error: {e}")
-  
+                
