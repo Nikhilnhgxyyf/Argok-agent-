@@ -432,4 +432,30 @@ OUTPUT DIRECTIVES:
                     <div class="metric-card">
                         <div class="metric-value" style="color:#22D3EE">{mean_cov:.0f}%</div>
                         <div class="metric-label">Avg Keyword Coverage</div>
-                        <div class="metric-s
+                        <div class="metric-subtext">Brand Genome Hit Rate</div>
+                    </div>""", unsafe_allow_html=True)
+                with c4:
+                    max_threat = max([c["chi"] for c in consensus_run["comp_metrics"]]) if consensus_run["comp_metrics"] else 0.0
+                    st.markdown(f"""
+                    <div class="metric-card">
+                        <div class="metric-value" style="color:{"#F87171" if max_threat > 50 else "#34D399"}">{max_threat:.1f}</div>
+                        <div class="metric-label">Max Comp. Threat (CHI)</div>
+                        <div class="metric-subtext">Highest Competitor Risk</div>
+                    </div>""", unsafe_allow_html=True)
+                    
+                st.markdown("<br>### 🧬 Consensus Agent Analysis", unsafe_allow_html=True)
+                st.markdown(f"""
+                <div class="engine-box">
+                    <h4 style="margin-top: 0;">Consensus Verdict</h4>
+                    <p>{consensus_result.verdict}</p>
+                    <hr style="border-color: rgba(34,211,238,0.25);">
+                    <h4>Semantic Injection Payload</h4>
+                    <p style="font-family: monospace; color: #34D399; font-size: 14px;">{consensus_result.semantic_injection_payload}</p>
+                    <hr style="border-color: rgba(34,211,238,0.25);">
+                    <h4>Suggested Creative Prompt</h4>
+                    <p><i>{consensus_result.creative_prompt}</i></p>
+                </div>
+                """, unsafe_allow_html=True)
+                
+                st.markdown("<br>### 🤖 Simulated AI Response (Consensus Run)", unsafe_allow_html=True)
+                st.info(consensus_result.simulated_ai_answer)
