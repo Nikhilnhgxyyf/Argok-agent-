@@ -1,7 +1,8 @@
 streamlit
-google-genai
 pandas
+numpy
 plotly
+google-genai
 pydantic
-requests
+
 
