@@ -410,11 +410,17 @@ OUTPUT DIRECTIVES:
 
                 st.success(f"Matrix complete. Multi-judge consensus extracted across {len(PERSONAS)} behavioral perspectives.")
 
+                # EXTRACTED COLOR VARIABLES (Bulletproof syntax fix)
+                vis_color = "#34D399" if mean_vis > 65 else "#F87171"
+                
+                max_threat = max([c["chi"] for r in runs_data for c in r["comp_metrics"]], default=0.0)
+                threat_color = "#EF4444" if max_threat > 50 else "#F59E0B"
+
                 c1, c2, c3, c4 = st.columns(4)
                 with c1:
                     st.markdown(f"""
                     <div class="metric-card">
-                        <div class="metric-value" style="color:{'#34D399' if mean_vis > 65 else '#F87171'}">{mean_vis:.1f}</div>
+                        <div class="metric-value" style="color:{vis_color}">{mean_vis:.1f}</div>
                         <div class="metric-label">Mean Visibility Index</div>
                         <div class="metric-subtext">Bootstrapped 95% CI: [{ci_lower:.1f} - {ci_upper:.1f}]</div>
                     </div>""", unsafe_allow_html=True)
@@ -427,8 +433,4 @@ OUTPUT DIRECTIVES:
                     </div>""", unsafe_allow_html=True)
                 with c3:
                     st.markdown(f"""
-                    <div class="metric-card">
-                        <div class="metric-value" style="color:#22D3EE">{mean_cov:.0f}%</div>
-                        <div class="metric-label">Avg Keyword Coverage</div>
-                        <div class="metric-subtext">Extended 6-Feature Vector</div>
-          
+       
