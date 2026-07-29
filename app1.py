@@ -275,7 +275,8 @@ st.markdown("""
 # Sidebar
 with st.sidebar:
     st.markdown("### ⚙️ Engine Authentication")
-    st.text_input("Gemini API Key", type="password", key="gemini_key")
+    st.text_input("Gemini API Key", type="password", key="gemini_key", placeholder="Enter Gemini API Key")
+    st.text_input("Ahrefs API Token", type="password", key="ahrefs_key", placeholder="Enter Ahrefs Token")
     
     st.markdown("### 🧠 ML Weight Calibration")
     st.caption("Upload historical telemetry CSV matching 6-feature vector.")
@@ -326,17 +327,40 @@ with st.sidebar:
                 st.plotly_chart(fig, use_container_width=True)
     
     st.markdown("### 🏢 Brand & Competitor Map")
-    b_name = st.text_input("Target Brand Name", "Patagonia")
-    b_domain = st.text_input("Brand Domain (for DR)", "patagonia.com")
+    b_name = st.text_input("Target Brand Name", placeholder="e.g. Patagonia")
+    b_domain = st.text_input("Brand Domain (for DR)", placeholder="e.g. patagonia.com")
     domain_authority = st.number_input("Domain Rating (DR) Override", min_value=1, max_value=100, value=92)
-    b_keywords = st.text_area("Brand Genome (CSV)", "sustainable jacket, gore-tex alternative, lifetime warranty, eco-friendly")
+    
+    st.markdown("### 🧬 Brand Genome")
+    b_genome_file = st.file_uploader("Upload Keywords (CSV)", type=["csv"], key="genome_csv")
+    if b_genome_file:
+        b_df = pd.read_csv(b_genome_file)
+        # Assuming the first column has the keywords
+        b_keywords = ",".join(b_df.iloc[:,0].astype(str).tolist())
+        st.success("Keywords successfully loaded.")
+    else:
+        b_keywords = st.text_area("Or Enter Keywords (comma-separated)", placeholder="e.g. sustainable jacket, gore-tex alternative, lifetime warranty")
     
     st.markdown("### ⚔️ Competitor Matrix")
-    c_names = st.text_area("Competitors (CSV)", "Arc'teryx, The North Face, Columbia, Salomon")
+    comp_file = st.file_uploader("Upload Competitors (CSV)", type=["csv"], key="comp_csv")
+    if comp_file:
+        c_df = pd.read_csv(comp_file)
+        c_names = ",".join(c_df.iloc[:,0].astype(str).tolist())
+        # If the CSV has a second column, use it for URLs
+        c_urls = ",".join(c_df.iloc[:,1].astype(str).tolist()) if c_df.shape[1] > 1 else ""
+        st.success("Competitors successfully loaded.")
+    else:
+        c_names = st.text_area("Or Enter Competitor Names", placeholder="e.g. Arc'teryx, The North Face, Columbia")
+        c_urls = st.text_area("Or Enter Competitor URLs", placeholder="e.g. arcteryx.com, thenorthface.com, columbia.com")
+
+    st.markdown("---")
+    if st.button("🗑️ Reset ARGOS Engine", key="reset_btn"):
+        for key in st.session_state.keys():
+            del st.session_state[key]
+        st.rerun()
 
 st.markdown("### 📡 Query Simulation")
-query = st.text_input("Ask ARGOS:", placeholder="What are the best sustainable waterproof jackets for hiking?")
-
+query = st.text_input("Ask ARGOS:", placeholder="e.g. What are the best sustainable waterproof jackets for hiking?")
 
 if st.button("👁️ Run ARGOS Matrix"):
     api_key = st.session_state.get("gemini_key", "") or gemini_secret
@@ -356,8 +380,8 @@ if st.button("👁️ Run ARGOS Matrix"):
             for idx, persona in enumerate(PERSONAS):
                 prompt = f"""You are a GEO analyst algorithm evaluating generative AI models. 
 INPUT: Query: "{query}"
-Target Brand: {b_name}
-Competitors: {c_names}
+Target Brand: {b_name} (URL: {b_domain})
+Competitors: {c_names} (URLs: {c_urls})
 AI BEHAVIORAL PERSONA TO SIMULATE: {persona}
 
 OUTPUT DIRECTIVES:
@@ -410,52 +434,4 @@ OUTPUT DIRECTIVES:
                 consensus_run = min(runs_data, key=lambda x: abs(x["vis_score"] - mean_vis))
                 consensus_result = consensus_run["obj"]
 
-                st.success(f"Matrix complete. Multi-judge consensus extracted across {len(PERSONAS)} behavioral perspectives.")
-
-                c1, c2, c3, c4 = st.columns(4)
-                with c1:
-                    st.markdown(f"""
-                    <div class="metric-card">
-                        <div class="metric-value" style="color:{"#34D399" if mean_vis > 65 else "#F87171"}">{mean_vis:.1f}</div>
-                        <div class="metric-label">Mean Visibility Index</div>
-                        <div class="metric-subtext">Bootstrapped 95% CI: [{ci_lower:.1f} - {ci_upper:.1f}]</div>
-                    </div>""", unsafe_allow_html=True)
-                with c2:
-                    st.markdown(f"""
-                    <div class="metric-card">
-                        <div class="metric-value" style="color:#A855F7">± {std_vis:.1f}</div>
-                        <div class="metric-label">Volatility (Std Dev σ)</div>
-                        <div class="metric-subtext">Ensemble Variance</div>
-                    </div>""", unsafe_allow_html=True)
-                with c3:
-                    st.markdown(f"""
-                    <div class="metric-card">
-                        <div class="metric-value" style="color:#22D3EE">{mean_cov:.0f}%</div>
-                        <div class="metric-label">Avg Keyword Coverage</div>
-                        <div class="metric-subtext">Brand Genome Hit Rate</div>
-                    </div>""", unsafe_allow_html=True)
-                with c4:
-                    max_threat = max([c["chi"] for c in consensus_run["comp_metrics"]]) if consensus_run["comp_metrics"] else 0.0
-                    st.markdown(f"""
-                    <div class="metric-card">
-                        <div class="metric-value" style="color:{"#F87171" if max_threat > 50 else "#34D399"}">{max_threat:.1f}</div>
-                        <div class="metric-label">Max Comp. Threat (CHI)</div>
-                        <div class="metric-subtext">Highest Competitor Risk</div>
-                    </div>""", unsafe_allow_html=True)
-                    
-                st.markdown("<br>### 🧬 Consensus Agent Analysis", unsafe_allow_html=True)
-                st.markdown(f"""
-                <div class="engine-box">
-                    <h4 style="margin-top: 0;">Consensus Verdict</h4>
-                    <p>{consensus_result.verdict}</p>
-                    <hr style="border-color: rgba(34,211,238,0.25);">
-                    <h4>Semantic Injection Payload</h4>
-                    <p style="font-family: monospace; color: #34D399; font-size: 14px;">{consensus_result.semantic_injection_payload}</p>
-                    <hr style="border-color: rgba(34,211,238,0.25);">
-                    <h4>Suggested Creative Prompt</h4>
-                    <p><i>{consensus_result.creative_prompt}</i></p>
-                </div>
-                """, unsafe_allow_html=True)
-                
-                st.markdown("<br>### 🤖 Simulated AI Response (Consensus Run)", unsafe_allow_html=True)
-                st.info(consensus_result.simulated_ai_answer)
+               
