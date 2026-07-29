@@ -432,6 +432,72 @@ OUTPUT DIRECTIVES:
                         unsafe_allow_html=True
                     )
                 with c2:
-                    st.markdown(
-                        f"""<div class="metric-card">
+                    st.markdown( 
+                        f"""<div class="metric-card"> <div class="metric-value" style="color:#A855F7">± {std_vis:.1f}</div>
+                        <div class="metric-label">Volatility (Std Dev σ)</div>
+                        <div class="metric-subtext">Ensemble Variance</div>
+                    </div>""", unsafe_allow_html=True)
+                with c3:
+                    st.markdown(f"""
+                    <div class="metric-card">
+                        <div class="metric-value" style="color:#22D3EE">{mean_cov:.0f}%</div>
+                        <div class="metric-label">Avg Keyword Coverage</div>
+                        <div class="metric-subtext">Extended 6-Feature Vector</div>
+                    </div>""", unsafe_allow_html=True)
+                with c4:
+                    st.markdown(f"""
+                    <div class="metric-card">
+                        <div class="metric-value" style="color:{threat_color}">{max_threat:.1f}</div>
+                        <div class="metric-label">Peak CHI™ Threat</div>
+                        <div class="metric-subtext">Max Competitor Score</div>
+                    </div>""", unsafe_allow_html=True)
+
+                st.markdown("---")
+                
+                st.markdown("### 📊 Competitive Share-of-Voice Leaderboard")
+                
+                comp_agg = {}
+                for r in runs_data:
+                    for c in r["comp_metrics"]:
+                        if c["name"] not in comp_agg:
+                            comp_agg[c["name"]] = {"mentions": 0, "chi_sum": 0.0}
+                        if c["mentioned"]:
+                            comp_agg[c["name"]]["mentions"] += 1
+                        comp_agg[c["name"]]["chi_sum"] += c["chi"]
+                        
+                leaderboard = []
+                for name, data in comp_agg.items():
+                    avg_chi = data["chi_sum"] / len(runs_data)
+                    leaderboard.append({"Entity": name, "Mentions (out of 3)": data["mentions"], "Mean Threat Score (CHI)": round(avg_chi, 1)})
+                
+                if leaderboard:
+                    df = pd.DataFrame(leaderboard).sort_values("Mean Threat Score (CHI)", ascending=False)
+                    st.dataframe(df, use_container_width=True, hide_index=True)
+                
+                st.markdown("---")
+                st.markdown("#### Simulated AI Output (Ensemble Consensus Representation)")
+                st.markdown(f"""<div class="engine-box">{consensus_result.simulated_ai_answer}</div>""", unsafe_allow_html=True)
+                
+                st.markdown("<br>", unsafe_allow_html=True)
+                st.markdown("### 💉 Autonomous Counter-Measure (SIP™)")
+                st.markdown(f"""
+                <div style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.4); border-radius: 12px; padding: 22px; color: #D1FAE5; line-height: 1.6;">
+                    <div style="font-family: 'Orbitron', sans-serif; font-weight: 700; color: #34D399; margin-bottom: 12px; font-size: 15px; letter-spacing: 2px;">
+                        [🎯 SEMANTIC OPTIMIZATION TARGET (CONSENSUS)]
+                    </div>
+                    Based on multi-judge deterministic spatial analysis, inject the following payload onto your domain to maximize entity relevance and close TF-IDF gaps.
+                    <br><br>
+                    <strong style="color: #6EE7B7; text-transform: uppercase; font-size: 13px; letter-spacing: 1px;">OPTIMIZED PAYLOAD STRING:</strong><br>
+                    <div style="background: rgba(0,0,0,0.3); border-left: 3px solid #34D399; padding: 15px; margin-top: 10px; font-style: italic; color: #A7F3D0;">
+                        "{consensus_result.semantic_injection_payload}"
+                    </div>
+                </div>
+                """, unsafe_allow_html=True)
+
+
+
+
+
+
+    
             
