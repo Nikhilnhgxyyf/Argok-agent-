@@ -4,8 +4,6 @@ import numpy as np
 import plotly.graph_objects as go
 from google import genai
 from pydantic import BaseModel
-from urllib.parse import urlparse
-import requests
 import time
 import io
 
@@ -275,8 +273,7 @@ st.markdown("""
 # Sidebar
 with st.sidebar:
     st.markdown("### ⚙️ Engine Authentication")
-    st.text_input("Gemini API Key", type="password", key="gemini_key", placeholder="Enter Gemini API Key")
-    st.text_input("Ahrefs API Token", type="password", key="ahrefs_key", placeholder="Enter Ahrefs Token")
+    st.text_input("Gemini API Key", type="password", key="gemini_key")
     
     st.markdown("### 🧠 ML Weight Calibration")
     st.caption("Upload historical telemetry CSV matching 6-feature vector.")
@@ -327,40 +324,17 @@ with st.sidebar:
                 st.plotly_chart(fig, use_container_width=True)
     
     st.markdown("### 🏢 Brand & Competitor Map")
-    b_name = st.text_input("Target Brand Name", placeholder="e.g. Patagonia")
-    b_domain = st.text_input("Brand Domain (for DR)", placeholder="e.g. patagonia.com")
+    b_name = st.text_input("Target Brand Name", "Patagonia")
+    b_domain = st.text_input("Brand Domain (for DR)", "patagonia.com")
     domain_authority = st.number_input("Domain Rating (DR) Override", min_value=1, max_value=100, value=92)
-    
-    st.markdown("### 🧬 Brand Genome")
-    b_genome_file = st.file_uploader("Upload Keywords (CSV)", type=["csv"], key="genome_csv")
-    if b_genome_file:
-        b_df = pd.read_csv(b_genome_file)
-        # Assuming the first column has the keywords
-        b_keywords = ",".join(b_df.iloc[:,0].astype(str).tolist())
-        st.success("Keywords successfully loaded.")
-    else:
-        b_keywords = st.text_area("Or Enter Keywords (comma-separated)", placeholder="e.g. sustainable jacket, gore-tex alternative, lifetime warranty")
+    b_keywords = st.text_area("Brand Genome (CSV)", "sustainable jacket, gore-tex alternative, lifetime warranty, eco-friendly")
     
     st.markdown("### ⚔️ Competitor Matrix")
-    comp_file = st.file_uploader("Upload Competitors (CSV)", type=["csv"], key="comp_csv")
-    if comp_file:
-        c_df = pd.read_csv(comp_file)
-        c_names = ",".join(c_df.iloc[:,0].astype(str).tolist())
-        # If the CSV has a second column, use it for URLs
-        c_urls = ",".join(c_df.iloc[:,1].astype(str).tolist()) if c_df.shape[1] > 1 else ""
-        st.success("Competitors successfully loaded.")
-    else:
-        c_names = st.text_area("Or Enter Competitor Names", placeholder="e.g. Arc'teryx, The North Face, Columbia")
-        c_urls = st.text_area("Or Enter Competitor URLs", placeholder="e.g. arcteryx.com, thenorthface.com, columbia.com")
-
-    st.markdown("---")
-    if st.button("🗑️ Reset ARGOS Engine", key="reset_btn"):
-        for key in st.session_state.keys():
-            del st.session_state[key]
-        st.rerun()
+    c_names = st.text_area("Competitors (CSV)", "Arc'teryx, The North Face, Columbia, Salomon")
 
 st.markdown("### 📡 Query Simulation")
-query = st.text_input("Ask ARGOS:", placeholder="e.g. What are the best sustainable waterproof jackets for hiking?")
+query = st.text_input("Ask ARGOS:", placeholder="What are the best sustainable waterproof jackets for hiking?")
+
 
 if st.button("👁️ Run ARGOS Matrix"):
     api_key = st.session_state.get("gemini_key", "") or gemini_secret
@@ -380,8 +354,8 @@ if st.button("👁️ Run ARGOS Matrix"):
             for idx, persona in enumerate(PERSONAS):
                 prompt = f"""You are a GEO analyst algorithm evaluating generative AI models. 
 INPUT: Query: "{query}"
-Target Brand: {b_name} (URL: {b_domain})
-Competitors: {c_names} (URLs: {c_urls})
+Target Brand: {b_name}
+Competitors: {c_names}
 AI BEHAVIORAL PERSONA TO SIMULATE: {persona}
 
 OUTPUT DIRECTIVES:
@@ -392,7 +366,7 @@ OUTPUT DIRECTIVES:
 
                 try:
                     response = client.models.generate_content(
-                        model="gemini-1.5-flash",
+                        model="gemini-3.6-flash",
                         contents=prompt,
                         config={"temperature": 0.6, "response_mime_type": "application/json", "response_schema": GEOAnalysis},
                     )
@@ -434,4 +408,27 @@ OUTPUT DIRECTIVES:
                 consensus_run = min(runs_data, key=lambda x: abs(x["vis_score"] - mean_vis))
                 consensus_result = consensus_run["obj"]
 
-               
+                st.success(f"Matrix complete. Multi-judge consensus extracted across {len(PERSONAS)} behavioral perspectives.")
+
+                c1, c2, c3, c4 = st.columns(4)
+                with c1:
+                    st.markdown(f"""
+                    <div class="metric-card">
+                        <div class="metric-value" style="color:{'#34D399' if mean_vis > 65 else '#F87171'}">{mean_vis:.1f}</div>
+                        <div class="metric-label">Mean Visibility Index</div>
+                        <div class="metric-subtext">Bootstrapped 95% CI: [{ci_lower:.1f} - {ci_upper:.1f}]</div>
+                    </div>""", unsafe_allow_html=True)
+                with c2:
+                    st.markdown(f"""
+                    <div class="metric-card">
+                        <div class="metric-value" style="color:#A855F7">± {std_vis:.1f}</div>
+                        <div class="metric-label">Volatility (Std Dev σ)</div>
+                        <div class="metric-subtext">Ensemble Variance</div>
+                    </div>""", unsafe_allow_html=True)
+                with c3:
+                    st.markdown(f"""
+                    <div class="metric-card">
+                        <div class="metric-value" style="color:#22D3EE">{mean_cov:.0f}%</div>
+                        <div class="metric-label">Avg Keyword Coverage</div>
+                        <div class="metric-subtext">Extended 6-Feature Vector</div>
+          
