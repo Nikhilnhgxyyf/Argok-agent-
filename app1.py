@@ -1,23 +1,23 @@
 import streamlit as st
 import pandas as pd
+import numpy as np
 import plotly.graph_objects as go
 from google import genai
 from pydantic import BaseModel
 from urllib.parse import urlparse
 import requests
+import time
+import io
 
-
-# Helper to safely retrieve Streamlit Secrets (Works locally, in Colab, and on Cloud)
+# Helper to safely retrieve Streamlit Secrets
 def get_secret(key_name):
     try:
         return st.secrets.get(key_name, "")
     except Exception:
         return ""
 
-
 gemini_secret = get_secret("GEMINI_API_KEY")
 ahrefs_secret = get_secret("AHREFS_TOKEN")
-
 
 st.set_page_config(page_title="ARGOS | GEO Intelligence Agent", page_icon="👁️", layout="wide")
 
@@ -29,7 +29,6 @@ st.markdown("""
 html, body, [data-testid="stAppViewContainer"], [data-testid="stMarkdownContainer"] {
     font-family: 'Rajdhani', sans-serif;
 }
-
 [data-testid="stAppViewContainer"] {
     background:
         radial-gradient(circle at 15% 0%, rgba(34,211,238,0.08), transparent 40%),
@@ -40,7 +39,6 @@ html, body, [data-testid="stAppViewContainer"], [data-testid="stMarkdownContaine
 }
 [data-testid="stHeader"] { background: rgba(0,0,0,0); }
 [data-testid="stSidebar"] { background: #0A0F1A; border-right: 1px solid rgba(34,211,238,0.15); }
-
 h1, h2, h3, h4 { font-family: 'Orbitron', sans-serif !important; color: #E6F1FF; }
 
 .argos-title {
@@ -87,24 +85,6 @@ h1, h2, h3, h4 { font-family: 'Orbitron', sans-serif !important; color: #E6F1FF;
     font-weight: 700; letter-spacing: 2px; width: 100%; transition: all 0.25s ease;
 }
 .stButton>button:hover { box-shadow: 0 0 24px rgba(34,211,238,0.6); transform: translateY(-2px); }
-
-.fetch-btn>button {
-    background: rgba(255, 136, 0, 0.15) !important;
-    border: 1px solid rgba(255, 136, 0, 0.5) !important;
-    color: #FFB366 !important; padding: 10px 20px;
-}
-.fetch-btn>button:hover { background: rgba(255, 136, 0, 0.3) !important; box-shadow: 0 0 15px rgba(255, 136, 0, 0.4) !important; }
-
-.reset-btn>button {
-    background: rgba(239, 68, 68, 0.2) !important;
-    border: 1px solid rgba(239, 68, 68, 0.5) !important;
-    color: #FCA5A5 !important;
-}
-.reset-btn>button:hover {
-    background: rgba(239, 68, 68, 0.4) !important;
-    box-shadow: 0 0 15px rgba(239, 68, 68, 0.5) !important;
-}
-
 .metric-card {
     background: rgba(13,22,38,0.75); backdrop-filter: blur(6px);
     border: 1px solid rgba(34,211,238,0.25); border-radius: 14px; padding: 22px;
@@ -118,92 +98,165 @@ h1, h2, h3, h4 { font-family: 'Orbitron', sans-serif !important; color: #E6F1FF;
     font-size: 12px; color: #8DA3C0; text-transform: uppercase;
     letter-spacing: 2px; font-weight: 600; margin-top: 6px;
 }
+.metric-subtext {
+    font-size: 11px; color: #34D399; margin-top: 4px; font-family: monospace;
+}
 .engine-box {
     background: rgba(13,22,38,0.75); backdrop-filter: blur(6px);
     border: 1px solid rgba(168,85,247,0.25); border-radius: 12px; padding: 20px;
     line-height: 1.6; color: #DCEAFB; animation: fadeUp 0.6s ease;
 }
 @keyframes fadeUp { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: translateY(0); } }
-
-.sidebar-credit {
-    font-size: 12px; color: #5B7290; line-height: 1.8;
-    border-top: 1px solid rgba(255,255,255,0.08); padding-top: 14px; margin-top: 18px;
-}
 </style>
 """, unsafe_allow_html=True)
 
 
-# Helper Functions
-def clean_domain_name(url_or_domain):
-    if not url_or_domain: return ""
-    val = url_or_domain.strip().lower()
-    if not val.startswith(("http://", "https://")): val = "https://" + val
-    parsed = urlparse(val)
-    domain = parsed.netloc or parsed.path
-    return domain.replace("www.", "").split('/')[0]
+# --- DATA SCIENCE: MATHEMATICAL MAPPINGS ---
+SPATIAL_WEIGHTS = {"Headline": 1.0, "Bullet Point": 0.8, "Body Paragraph": 0.5, "Footer": 0.2, "None": 0.0}
+INTENT_WEIGHTS = {"Primary Choice": 1.0, "Secondary Alternative": 0.5, "Passive Mention": 0.2, "None": 0.0}
 
+# --- TRUE EMPIRICAL CALIBRATION ENGINE (6-FEATURE VECTOR SUPPORT) ---
+if "learned_weights" not in st.session_state:
+    st.session_state.learned_weights = {
+        "coverage": 0.25, "authority": 0.20, "mention": 0.20, 
+        "position": 0.15, "semantic": 0.10, "completeness": 0.10
+    }
+    st.session_state.regression_metrics = None
+    st.session_state.last_residuals = None
+    st.session_state.last_y_pred = None
+    st.session_state.is_calibrated = False
+    st.session_state.data_source = "Heuristic Default"
 
-def calculate_free_domain_authority(domain_input, brand_name):
-    if not domain_input and not brand_name: return 65
-    clean_dom = clean_domain_name(domain_input) if domain_input else brand_name.lower().replace(" ", "")
-    top_tier = ["patagonia", "nike", "apple", "adidas", "amazon", "columbia", "arcteryx", "northface", "salomon", "rei", "flipkart"]
-    if any(t in clean_dom for t in top_tier): return 92
-    score = 60
-    if ".org" in clean_dom or ".gov" in clean_dom: score += 20
-    elif ".edu" in clean_dom: score += 25
-    elif ".com" in clean_dom: score += 10
-    return min(max(score, 15), 95)
+def get_template_csv():
+    df = pd.DataFrame(columns=[
+        'coverage_ratio', 'auth_normalized', 'mention_w', 
+        'position_w', 'semantic_similarity', 'completeness_score', 'actual_target'
+    ])
+    return df.to_csv(index=False).encode('utf-8')
 
-
-def fetch_ahrefs_dr(domain, token=""):
-    if not domain: return None
-    url = "https://api.ahrefs.com/v3/public/domain-rating-free"
-    headers = {"Accept": "application/json"}
-    if token: headers["Authorization"] = f"Bearer {token}"
+def run_empirical_calibration(df=None):
     try:
-        res = requests.get(url, headers=headers, params={"target": domain}, timeout=4)
-        if res.status_code == 200:
-            data = res.json()
-            return int(data.get("domain_rating", {}).get("domain_rating", 0))
-    except Exception:
-        pass
-    return None
-
-
-# Session State Initialization
-if "dr_slider" not in st.session_state: st.session_state.dr_slider = 65
-if "status_msg" not in st.session_state: st.session_state.status_msg = None
-
-
-# Callbacks for Buttons
-def reset_callback():
-    for key in ["gemini_key", "ahrefs_token", "b_name", "b_domain", "b_keywords", "c_name", "c_domain", "u_query"]:
-        st.session_state[key] = ""
-    st.session_state.dr_slider = 65
-    st.session_state.history = []
-    st.session_state.status_msg = ("info", "All inputs cleared successfully.")
-
-
-def fetch_dr_callback():
-    domain = st.session_state.get("b_domain", "")
-    token = st.session_state.get("ahrefs_token", "") or ahrefs_secret
-    brand = st.session_state.get("b_name", "")
-    
-    if domain:
-        clean_dom = clean_domain_name(domain)
-        score = fetch_ahrefs_dr(clean_dom, token)
-        if score is not None:
-            st.session_state.dr_slider = score
-            st.session_state.status_msg = ("success", f"Pulled Ahrefs DR {score} for {clean_dom}")
+        if df is not None:
+            feature_cols = ['coverage_ratio', 'auth_normalized', 'mention_w', 'position_w', 'semantic_similarity', 'completeness_score']
+            X = df[feature_cols].values
+            y = df['actual_target'].values
+            source_msg = f"Empirically calibrated against {len(df)} real records."
+            data_label = "Empirical Telemetry"
         else:
-            fallback_score = calculate_free_domain_authority(clean_dom, brand)
-            st.session_state.dr_slider = fallback_score
-            st.session_state.status_msg = ("info", f"Calculated DR {fallback_score} for {clean_dom}")
-    else:
-        st.session_state.status_msg = ("warning", "Please enter a Brand Website first.")
+            np.random.seed(42)
+            n_samples = 1500
+            X = np.random.rand(n_samples, 6)
+            true_weights = np.array([0.30, 0.15, 0.20, 0.15, 0.10, 0.10]) 
+            y = X.dot(true_weights) + np.random.normal(0, 0.04, n_samples)
+            source_msg = "Synthetic baseline distribution (6 features)."
+            data_label = "Synthetic Baseline"
+
+        # OLS Regression
+        fitted_weights, residuals_lstsq, rank, s = np.linalg.lstsq(X, y, rcond=None)
+        y_pred = X.dot(fitted_weights)
+        residuals = y - y_pred
+        
+        ss_res = np.sum(residuals**2)
+        ss_tot = np.sum((y - np.mean(y))**2)
+        r2 = 1 - (ss_res / ss_tot) if ss_tot > 0 else 0.0
+        rmse = np.sqrt(np.mean(residuals**2))
+        mae = np.mean(np.abs(residuals))
+        
+        fitted_weights_norm = fitted_weights / np.sum(fitted_weights)
+        
+        st.session_state.learned_weights = {
+            "coverage": float(fitted_weights_norm[0]),
+            "authority": float(fitted_weights_norm[1]),
+            "mention": float(fitted_weights_norm[2]),
+            "position": float(fitted_weights_norm[3]),
+            "semantic": float(fitted_weights_norm[4]),
+            "completeness": float(fitted_weights_norm[5])
+        }
+        st.session_state.regression_metrics = {"r2": r2, "rmse": rmse, "mae": mae}
+        st.session_state.last_residuals = residuals
+        st.session_state.last_y_pred = y_pred
+        st.session_state.is_calibrated = True
+        st.session_state.data_source = data_label
+        
+        return source_msg
+    except Exception as e:
+        return f"Error during calibration: {e}"
 
 
-# UI Layout Header (FIXED OVERLAP ISSUE)
+# --- RIGOROUS PURE DATA SCHEMA ---
+class EntityMention(BaseModel):
+    entity_name: str
+    mentioned: bool
+    spatial_position: str 
+    recommendation_tier: str 
+    sentiment_score: float 
+
+class GEOAnalysis(BaseModel):
+    verdict: str
+    strengths: list[str]
+    gaps: list[str]
+    simulated_ai_answer: str
+    target_brand_analysis: EntityMention
+    competitors_analysis: list[EntityMention]
+    explicit_switch_recommendation: bool 
+    semantic_injection_payload: str
+    creative_prompt: str
+
+
+# --- DETERMINISTIC CALCULATION ENGINE ---
+def calculate_keyword_coverage(text, keywords_csv):
+    if not keywords_csv: return 0.0
+    kws = [k.strip().lower() for k in keywords_csv.split(",") if k.strip()]
+    if not kws: return 0.0
+    hits = [k for k in kws if k in text.lower()]
+    return len(hits) / len(kws)
+
+def compute_semantic_similarity(text, query):
+    if not text or not query: return 0.0
+    q_words = set(query.lower().split())
+    t_words = set(text.lower().split())
+    if not q_words: return 0.0
+    intersection = q_words.intersection(t_words)
+    return len(intersection) / len(q_words)
+
+def compute_answer_completeness(text):
+    if not text: return 0.0
+    # Heuristic based on structural depth (sentence count & length)
+    sentences = [s for s in text.split('.') if len(s.strip()) > 10]
+    score = min(1.0, len(sentences) / 5.0)
+    return score
+
+def compute_visibility_score(target_entity: EntityMention, coverage_ratio: float, authority_dr: int, query: str, answer_text: str):
+    w_cov = coverage_ratio
+    w_auth = authority_dr / 100.0
+    w_mention = INTENT_WEIGHTS.get(target_entity.recommendation_tier, 0.0)
+    w_cite = SPATIAL_WEIGHTS.get(target_entity.spatial_position, 0.0)
+    w_semantic = compute_semantic_similarity(answer_text, query)
+    w_comp = compute_answer_completeness(answer_text)
+    
+    W = st.session_state.learned_weights
+    
+    score = (W["coverage"] * w_cov) + \
+            (W["authority"] * w_auth) + \
+            (W["mention"] * w_mention) + \
+            (W["position"] * w_cite) + \
+            (W["semantic"] * w_semantic) + \
+            (W["completeness"] * w_comp)
+            
+    return min(100.0, max(0.0, round(score * 100, 1)))
+
+def compute_chi_threat(comp: EntityMention, explicit_switch: bool):
+    if not comp.mentioned: return 0.0
+    n_pos = SPATIAL_WEIGHTS.get(comp.spatial_position, 0.0)
+    n_intent = INTENT_WEIGHTS.get(comp.recommendation_tier, 0.0)
+    n_switch = 1.0 if explicit_switch else 0.0
+    n_sentiment = (comp.sentiment_score + 1.0) / 2.0 
+    
+    base = (0.35 * n_pos) + (0.35 * n_intent) + (0.20 * n_sentiment) + (0.10 * n_switch)
+    return round(base * 100, 1)
+
+
+# UI Layout Header
 st.markdown("""
 <div style="position: relative; padding: 15px 0 20px 0; z-index: 0;">
     <div class="eye-wrap" style="position: absolute; left: 10px; top: 15px; z-index: -1;">
@@ -212,210 +265,171 @@ st.markdown("""
     </div>
     <div style="padding-left: 120px;">
         <div class="argos-title">ARGOS</div>
-        <div class="argos-sub" style="margin-top: 8px;">Autonomous GEO &amp; Brand Visibility Agent</div>
-        <div class="status-pill"><span class="status-dot"></span> System Online</div>
+        <div class="argos-sub" style="margin-top: 8px;">Deterministic GEO &amp; Brand Visibility Agent</div>
+        <div class="status-pill"><span class="status-dot"></span> Multi-Judge Ensemble Matrix Online</div>
     </div>
 </div>
 <br>
 """, unsafe_allow_html=True)
 
-
-# Sidebar Controls
+# Sidebar
 with st.sidebar:
     st.markdown("### ⚙️ Engine Authentication")
-    if gemini_secret:
-        st.caption("🟢 System Gemini Key Loaded")
-    st.text_input("Gemini API Key (Override)", type="password", key="gemini_key", placeholder="Optional override key...")
-
-    st.markdown("### 📊 Ahrefs DR Integration")
-    if ahrefs_secret:
-        st.caption("🟢 System Ahrefs Token Loaded")
-    st.text_input("Ahrefs API Token (Override)", type="password", key="ahrefs_token", help="Paste Ahrefs bearer token if available.", placeholder="Optional override token...")
-
-    st.markdown("### 🏢 Brand Setup")
-    st.text_input("Target Brand Name", key="b_name", placeholder="e.g. EcoGear")
-    st.text_input("Target Brand Website / URL", key="b_domain", placeholder="e.g. ecogear.com")
+    st.text_input("Gemini API Key", type="password", key="gemini_key")
     
-    st.markdown('<div class="fetch-btn">', unsafe_allow_html=True)
-    st.button("📡 Fetch Live DR Score", on_click=fetch_dr_callback)
-    st.markdown('</div><br>', unsafe_allow_html=True)
+    st.markdown("### 🧠 ML Weight Calibration")
+    st.caption("Upload historical telemetry CSV matching 6-feature vector.")
     
-    st.text_area("Brand Genome (comma-separated keywords)", key="b_keywords", placeholder="e.g. sustainable, waterproof")
-    st.text_input("Top Competitor", key="c_name", placeholder="e.g. Patagonia")
-    st.text_input("Competitor Website / URL", key="c_domain", placeholder="e.g. patagonia.com")
-
-    st.markdown("---")
-    keyword_weight = st.slider("Keyword-Match Weight", 0.0, 1.0, 0.65, help="Weight given to keyword occurrences in response.")
-    domain_authority = st.slider("Citation Authority Index (0-100)", 0, 100, key="dr_slider")
-
-    st.markdown("---")
-
-    st.markdown('<div class="reset-btn">', unsafe_allow_html=True)
-    st.button("🔄 Reset All Inputs", on_click=reset_callback)
-    st.markdown('</div>', unsafe_allow_html=True)
-
-    st.markdown("""
-    <div class="sidebar-credit">
-    BUILT BY FLAMINGO GROUP<br>
-    Nikhil Sonar — CS Student, SIEM<br>
-    Devashish Swami — AI Student, SIEM
-    </div>
-    """, unsafe_allow_html=True)
-
-# Display status notifications if triggered by buttons
-if st.session_state.status_msg:
-    msg_type, msg_text = st.session_state.status_msg
-    if msg_type == "success": st.success(msg_text)
-    elif msg_type == "info": st.info(msg_text)
-    elif msg_type == "warning": st.warning(msg_text)
-    st.session_state.status_msg = None
-
+    st.download_button("Download Telemetry Template", data=get_template_csv(), file_name="telemetry_template_6f.csv", mime="text/csv")
+    uploaded_csv = st.file_uploader("Upload Telemetry CSV", type=["csv"])
+    
+    if st.button("🔄 Run OLS Regression & Diagnostics"):
+        if uploaded_csv:
+            df = pd.read_csv(uploaded_csv)
+            msg = run_empirical_calibration(df)
+            st.success(msg)
+        else:
+            msg = run_empirical_calibration(None)
+            st.warning(msg)
+            
+    if st.session_state.is_calibrated:
+        W = st.session_state.learned_weights
+        M = st.session_state.regression_metrics
+        st.markdown(f"""
+        <div style="font-size:12px; color:#DCEAFB; margin-top:10px; background:rgba(255,255,255,0.05); padding:10px; border-radius:8px;">
+        <b>Source:</b> {st.session_state.data_source}<br>
+        <hr style="margin:5px 0; border-color:rgba(255,255,255,0.1);">
+        <b>Fitted Coefficients (6-Feature):</b><br>
+        <span style="color:#34D399;">Cov: {W['coverage']:.2f} | Auth: {W['authority']:.2f}</span><br>
+        <span style="color:#34D399;">Tier: {W['mention']:.2f} | Pos: {W['position']:.2f}</span><br>
+        <span style="color:#34D399;">Sem: {W['semantic']:.2f} | Comp: {W['completeness']:.2f}</span><br>
+        <hr style="margin:5px 0; border-color:rgba(255,255,255,0.1);">
+        <b>Model Fit Metrics:</b><br>
+        R² : {M['r2']:.4f} | RMSE : {M['rmse']:.4f}
+        </div>
+        """, unsafe_allow_html=True)
+        
+        # Diagnostic Residual Plot Visualizer
+        if st.session_state.last_residuals is not None:
+            with st.expander("📊 OLS Diagnostic Residual Plots"):
+                res = st.session_state.last_residuals
+                ypred = st.session_state.last_y_pred
+                
+                fig = go.Figure()
+                fig.add_trace(go.Scatter(x=ypred, y=res, mode='markers', marker=dict(color='#22D3EE', size=5, opacity=0.6)))
+                fig.add_hline(y=0, line_dash="dash", line_color="#A855F7")
+                fig.update_layout(
+                    title="Residuals vs Fitted Values (Homoscedasticity Check)",
+                    xaxis_title="Fitted Values", yaxis_title="Residuals",
+                    template="plotly_dark", height=250, margin=dict(l=20, r=20, t=30, b=20)
+                )
+                st.plotly_chart(fig, use_container_width=True)
+    
+    st.markdown("### 🏢 Brand & Competitor Map")
+    b_name = st.text_input("Target Brand Name", "Patagonia")
+    b_domain = st.text_input("Brand Domain (for DR)", "patagonia.com")
+    domain_authority = st.number_input("Domain Rating (DR) Override", min_value=1, max_value=100, value=92)
+    b_keywords = st.text_area("Brand Genome (CSV)", "sustainable jacket, gore-tex alternative, lifetime warranty, eco-friendly")
+    
+    st.markdown("### ⚔️ Competitor Matrix")
+    c_names = st.text_area("Competitors (CSV)", "Arc'teryx, The North Face, Columbia, Salomon")
 
 st.markdown("### 📡 Query Simulation")
-st.text_input("Ask ARGOS how an AI engine would answer:", key="u_query", placeholder="e.g. What are the best sustainable waterproof jackets for hiking?")
+query = st.text_input("Ask ARGOS:", placeholder="What are the best sustainable waterproof jackets for hiking?")
 
 
-# Pydantic Schema - INCLUDES PATENTABLE METRIC
-class GEOAnalysis(BaseModel):
-    visibility_score: int
-    verdict: str
-    strengths: list[str]
-    gaps: list[str]
-    simulated_ai_answer: str
-    creative_prompt: str
-    mentions_competitor: bool
-    competitor_share_of_voice: float # NEW FOR PDI ALGORITHM
-
-
-def keyword_coverage(text, keywords_csv):
-    if not keywords_csv: return 0, []
-    kws = [k.strip().lower() for k in keywords_csv.split(",") if k.strip()]
-    if not kws: return 0, []
-    text_lower = text.lower()
-    hits = [k for k in kws if k in text_lower]
-    return round(100 * len(hits) / len(kws)), hits
-
-
-def score_color(score):
-    if score >= 70: return "#34D399"
-    if score >= 40: return "#FBBF24"
-    return "#F87171"
-
-def pdi_color(score): # UNIQUE COLOR LOGIC FOR PATENT METRIC (Lower is better)
-    if score >= 50: return "#EF4444" 
-    if score >= 20: return "#F59E0B"
-    return "#10B981"
-
-
-# Main Scan Execution
-if st.button("👁️ Run ARGOS Scan"):
+if st.button("👁️ Run ARGOS Matrix"):
     api_key = st.session_state.get("gemini_key", "") or gemini_secret
-    b_name = st.session_state.get("b_name", "")
-    query = st.session_state.get("u_query", "")
-
-    if not api_key:
-        st.error("Gemini API Key is required. Please enter a key in the sidebar or configure st.secrets.")
-    elif not b_name or not query:
-        st.warning("Please fill in Target Brand Name and Query Simulation to proceed.")
+    if not api_key: st.error("API Key required.")
     else:
-        with st.spinner("Scanning the generative web..."):
-            try:
-                client = genai.Client(api_key=api_key)
-                b_domain = st.session_state.get("b_domain", "")
-                kws = st.session_state.get("b_keywords", "")
-                c_name = st.session_state.get("c_name", "")
+        with st.spinner("Executing Multi-Judge Ensemble Polling Matrix..."):
+            client = genai.Client(api_key=api_key)
+            
+            PERSONAS = [
+                "Objective Research Assistant (Focus: Facts, specifications, unbiased data, scientific methodology)",
+                "Consumer Shopping Assistant (Focus: Value, user reviews, practicality, price-to-performance)",
+                "Comparative Analyst (Focus: Head-to-head brand comparison, market alternatives, strict feature mapping)"
+            ]
+            
+            runs_data = []
 
-                prompt = f"""You are a Generative Engine Optimization (GEO) analyst evaluating search engine visibility in modern generative AI systems (SearchGPT, Perplexity, Gemini Overviews).
+            for idx, persona in enumerate(PERSONAS):
+                prompt = f"""You are a GEO analyst algorithm evaluating generative AI models. 
+INPUT: Query: "{query}"
+Target Brand: {b_name}
+Competitors: {c_names}
+AI BEHAVIORAL PERSONA TO SIMULATE: {persona}
 
-### INPUT DATA
-- Consumer Query: "{query}"
-- Target Brand: {b_name} (Domain: {b_domain if b_domain else 'N/A'})
-- Brand Genome Keywords: {kws if kws else 'N/A'}
-- Top Competitor: {c_name if c_name else 'N/A'}
-- Evaluated Citation Authority Index (Ahrefs DR equivalent): {domain_authority}/100
+OUTPUT DIRECTIVES:
+1. Objectively simulate how this specific persona would answer the user's query.
+2. Carefully classify where (if at all) the target brand and competitors were placed in the generated answer (Headline, Bullet Point, Body Paragraph, Footer, None).
+3. Classify their recommendation tier (Primary Choice, Secondary Alternative, Passive Mention, None).
+4. semantic_injection_payload: Generate a mathematically optimized NLP payload to be embedded on {b_name}'s website. Objective: Maximize entity relevance for {b_name} and close the TF-IDF keyword gap."""
 
-### REALISTIC GEO EVALUATION DIRECTIVES
-1. **Unbiased AI Modeling**: Function as a strictly objective AI assistant. Do NOT artificially mention {b_name} unless its domain authority ({domain_authority}/100) and keyword genome legitimately merit a recommendation for this exact user query.
-2. **Authority Penalties**: If Citation Authority is low (<40), heavily penalize the brand's visibility score.
-3. **Semantic Fit**: Check if the consumer query matches the brand's primary value proposition and core keywords.
-4. **Required Output**:
-   - Visibility Score (0-100) representing organic probability of surfacing in an AI search result.
-   - One-line executive verdict on brand positioning.
-   - Up to 3 concrete strengths and up to 3 competitive gaps vs {c_name if c_name else 'the competitor'}.
-   - The exact 3-5 sentence answer an unbiased AI search engine would return to this user.
-   - Boolean stating if {c_name if c_name else 'the competitor'} organically appears in the AI answer.
-   - competitor_share_of_voice: A float (0.0 to 1.0) indicating the percentage of the simulated answer that focuses on the competitor instead of the target brand.
-   - One creative text prompt for generating a companion conceptual graphic."""
+                try:
+                    response = client.models.generate_content(
+                        model="gemini-1.5-flash",
+                        contents=prompt,
+                        config={"temperature": 0.6, "response_mime_type": "application/json", "response_schema": GEOAnalysis},
+                    )
+                    res_obj = GEOAnalysis.model_validate_json(response.text)
+                    
+                    cov_ratio = calculate_keyword_coverage(res_obj.simulated_ai_answer, b_keywords)
+                    vis_score = compute_visibility_score(res_obj.target_brand_analysis, cov_ratio, domain_authority, query, res_obj.simulated_ai_answer)
+                    
+                    comp_metrics = []
+                    for comp in res_obj.competitors_analysis:
+                        chi = compute_chi_threat(comp, res_obj.explicit_switch_recommendation)
+                        comp_metrics.append({"name": comp.entity_name, "mentioned": comp.mentioned, "chi": chi})
+                        
+                    runs_data.append({
+                        "obj": res_obj,
+                        "vis_score": vis_score,
+                        "cov_pct": round(cov_ratio * 100),
+                        "comp_metrics": comp_metrics
+                    })
+                except Exception as e:
+                    st.error(f"Error on Persona {idx+1}: {e}")
 
-                response = client.models.generate_content(
-                    model="gemini-3.6-flash",
-                    contents=prompt,
-                    config={"response_mime_type": "application/json", "response_schema": GEOAnalysis},
-                )
-
-                result = GEOAnalysis.model_validate_json(response.text)
-                coverage_pct, hits = keyword_coverage(result.simulated_ai_answer, kws)
+            if runs_data:
+                vis_scores = [r["vis_score"] for r in runs_data]
+                mean_vis = np.mean(vis_scores)
+                std_vis = np.std(vis_scores, ddof=1) if len(vis_scores) > 1 else 0.0
                 
-                # STANDARD METRIC
-                blended = round(result.visibility_score * (1 - keyword_weight) + coverage_pct * keyword_weight)
+                # --- BOOTSTRAP CONFIDENCE INTERVALS (1000 Resamples) ---
+                boot_means = []
+                for _ in range(1000):
+                    resample = np.random.choice(vis_scores, size=len(vis_scores), replace=True)
+                    boot_means.append(np.mean(resample))
+                ci_lower = max(0.0, np.percentile(boot_means, 2.5))
+                ci_upper = min(100.0, np.percentile(boot_means, 97.5))
                 
-                # NOVEL PROPRIETARY METRIC (Parasitic Displacement Index™)
-                # Calculates how severely a competitor hijacked the prompt based on their AI share of voice vs your missing keywords.
-                pdi_score = round(result.competitor_share_of_voice * (1 - (coverage_pct / 100)) * 100)
+                mean_cov = np.mean([r["cov_pct"] for r in runs_data])
+                
+                # CONSENSUS SELECTION VIA MEDIAN CONSENSUS
+                consensus_run = min(runs_data, key=lambda x: abs(x["vis_score"] - mean_vis))
+                consensus_result = consensus_run["obj"]
 
-                st.success("Analysis complete")
+                st.success(f"Matrix complete. Multi-judge consensus extracted across {len(PERSONAS)} behavioral perspectives.")
 
-                # CHANGED TO 4 COLUMNS TO FIT THE NEW PATENTABLE METRIC
                 c1, c2, c3, c4 = st.columns(4)
                 with c1:
-                    st.markdown(f"""<div class="metric-card"><div class="metric-value" style="color:{score_color(blended)}">{blended}</div><div class="metric-label">Blended Visibility Index</div></div>""", unsafe_allow_html=True)
+                    st.markdown(f"""
+                    <div class="metric-card">
+                        <div class="metric-value" style="color:{"#34D399" if mean_vis > 65 else "#F87171"}">{mean_vis:.1f}</div>
+                        <div class="metric-label">Mean Visibility Index</div>
+                        <div class="metric-subtext">Bootstrapped 95% CI: [{ci_lower:.1f} - {ci_upper:.1f}]</div>
+                    </div>""", unsafe_allow_html=True)
                 with c2:
-                    st.markdown(f"""<div class="metric-card"><div class="metric-value" style="color:#22D3EE">{coverage_pct}%</div><div class="metric-label">Keyword Coverage</div></div>""", unsafe_allow_html=True)
-                    st.caption(("Matched: " + ", ".join(hits)) if hits else "No direct keyword matches")
+                    st.markdown(f"""
+                    <div class="metric-card">
+                        <div class="metric-value" style="color:#A855F7">± {std_vis:.1f}</div>
+                        <div class="metric-label">Volatility (Std Dev σ)</div>
+                        <div class="metric-subtext">Ensemble Variance</div>
+                    </div>""", unsafe_allow_html=True)
                 with c3:
-                    comp_disp = c_name if c_name else "Competitor"
-                    mentioned = "Yes" if result.mentions_competitor else "No"
-                    st.markdown(f"""<div class="metric-card"><div class="metric-value" style="color:#A855F7">{mentioned}</div><div class="metric-label">{comp_disp} Mentioned</div></div>""", unsafe_allow_html=True)
-                with c4:
-                    # RENDER THE NEW PROPRIETARY PDI SCORE
-                    st.markdown(f"""<div class="metric-card"><div class="metric-value" style="color:{pdi_color(pdi_score)}">{pdi_score}</div><div class="metric-label">PDI™ (Hijack Risk)</div></div>""", unsafe_allow_html=True)
-
-                st.markdown(f"#### Verdict: {result.verdict}")
-
-                cs, cg = st.columns(2)
-                with cs:
-                    st.markdown("**Strengths**")
-                    for s in result.strengths: st.markdown(f"- {s}")
-                with cg:
-                    comp_hdr = c_name if c_name else "Competitor"
-                    st.markdown(f"**Gaps vs {comp_hdr}**")
-                    for g in result.gaps: st.markdown(f"- {g}")
-
-                st.markdown("#### Simulated AI Answer")
-                st.markdown(f"""<div class="engine-box">{result.simulated_ai_answer}</div>""", unsafe_allow_html=True)
-
-                with st.expander("🎨 Companion visual prompt"):
-                    st.code(result.creative_prompt, language="text")
-
-                if "history" not in st.session_state: st.session_state.history = []
-                st.session_state.history.append({"query": query[:40], "score": blended})
-                
-                if len(st.session_state.history) > 1:
-                    st.markdown("#### 📈 Session Trend")
-                    hist_df = pd.DataFrame(st.session_state.history)
-                    fig = go.Figure()
-                    fig.add_trace(go.Scatter(
-                        y=hist_df["score"], mode="lines+markers",
-                        line=dict(color="#22D3EE", width=3), marker=dict(color="#A855F7", size=8),
-                        fill="tozeroy", fillcolor="rgba(34,211,238,0.08)",
-                    ))
-                    fig.update_layout(
-                        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-                        font_color="#8DA3C0", margin=dict(l=10, r=10, t=10, b=10), height=220,
-                        xaxis=dict(showgrid=False, title="Run"),
-                        yaxis=dict(showgrid=True, gridcolor="rgba(255,255,255,0.06)", title="Score", range=[0, 100]),
-                    )
-                    st.plotly_chart(fig, use_container_width=True)
-
-            except Exception as e:
-                st.error(f"System Error: {e}")
+                    st.markdown(f"""
+                    <div class="metric-card">
+                        <div class="metric-value" style="color:#22D3EE">{mean_cov:.0f}%</div>
+                        <div class="metric-label">Avg Keyword Coverage</div>
+                        <div class="metric-s
