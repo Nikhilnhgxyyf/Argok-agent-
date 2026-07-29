@@ -219,7 +219,6 @@ def compute_semantic_similarity(text, query):
 
 def compute_answer_completeness(text):
     if not text: return 0.0
-    # Heuristic based on structural depth (sentence count & length)
     sentences = [s for s in text.split('.') if len(s.strip()) > 10]
     score = min(1.0, len(sentences) / 5.0)
     return score
@@ -410,27 +409,29 @@ OUTPUT DIRECTIVES:
 
                 st.success(f"Matrix complete. Multi-judge consensus extracted across {len(PERSONAS)} behavioral perspectives.")
 
-                # EXTRACTED COLOR VARIABLES (Bulletproof syntax fix)
+                # SAFE EVALUATED VARIABLES (Zero string parsing crash risks)
                 vis_color = "#34D399" if mean_vis > 65 else "#F87171"
-                
                 max_threat = max([c["chi"] for r in runs_data for c in r["comp_metrics"]], default=0.0)
                 threat_color = "#EF4444" if max_threat > 50 else "#F59E0B"
+                formatted_mean_vis = f"{mean_vis:.1f}"
+                formatted_ci_lower = f"{ci_lower:.1f}"
+                formatted_ci_upper = f"{ci_upper:.1f}"
+                formatted_std_vis = f"{std_vis:.1f}"
+                formatted_mean_cov = f"{mean_cov:.0f}"
+                formatted_max_threat = f"{max_threat:.1f}"
 
                 c1, c2, c3, c4 = st.columns(4)
+                
                 with c1:
-                    st.markdown(f"""
-                    <div class="metric-card">
-                        <div class="metric-value" style="color:{vis_color}">{mean_vis:.1f}</div>
-                        <div class="metric-label">Mean Visibility Index</div>
-                        <div class="metric-subtext">Bootstrapped 95% CI: [{ci_lower:.1f} - {ci_upper:.1f}]</div>
-                    </div>""", unsafe_allow_html=True)
+                    st.markdown(
+                        f"""<div class="metric-card">
+                            <div class="metric-value" style="color: {vis_color};">{formatted_mean_vis}</div>
+                            <div class="metric-label">Mean Visibility Index</div>
+                            <div class="metric-subtext">Bootstrapped 95% CI: [{formatted_ci_lower} - {formatted_ci_upper}]</div>
+                        </div>""",
+                        unsafe_allow_html=True
+                    )
                 with c2:
-                    st.markdown(f"""
-                    <div class="metric-card">
-                        <div class="metric-value" style="color:#A855F7">± {std_vis:.1f}</div>
-                        <div class="metric-label">Volatility (Std Dev σ)</div>
-                        <div class="metric-subtext">Ensemble Variance</div>
-                    </div>""", unsafe_allow_html=True)
-                with c3:
-                    st.markdown(f"""
-       
+                    st.markdown(
+                        f"""<div class="metric-card">
+            
