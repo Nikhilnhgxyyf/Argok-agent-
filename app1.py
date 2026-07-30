@@ -309,7 +309,7 @@ st.markdown("""
 <br>
 """, unsafe_allow_html=True)
 
-with st.expander("⚙️ VIEW ARGOS SYSTEM ARCHITECTURE"):
+with st.expander(" VIEW ARGOS SYSTEM ARCHITECTURE"):
     st.code("""
                   USER QUERY
                       │
@@ -383,11 +383,11 @@ with st.expander("⚙️ VIEW ARGOS SYSTEM ARCHITECTURE"):
 
 # Sidebar
 with st.sidebar:
-    st.markdown("### ⚙️ Engine Authentication")
+    st.markdown("###  Engine Authentication")
     gemini_key_override = st.text_input("Gemini API Key (Override)", type="password", key="gemini_key")
     ahrefs_key_override = st.text_input("Ahrefs API Key (Override)", type="password", key="ahrefs_override_key")
     
-    st.markdown("### 🏢 Brand & Competitor Map")
+    st.markdown("###  Brand & Competitor Map")
     b_name = st.text_input("Target Brand Name", placeholder="e.g. Patagonia", key="brand_name")
     b_domain = st.text_input("Brand Domain (Dynamic Trust Vector)", placeholder="e.g. patagonia.com", key="brand_domain")
     
@@ -409,19 +409,35 @@ with st.sidebar:
         """, unsafe_allow_html=True)
 
     b_keywords = st.text_area("Brand Genome (CSV text format)", placeholder="e.g. sustainable jacket, gore-tex alternative, eco-friendly", key="brand_genome")
-    st.markdown("### ⚔️ Competitor Matrix")
+    st.markdown("###  Competitor Matrix")
     c_names = st.text_area("Competitors (CSV)", placeholder="e.g. Arc'teryx, The North Face, Columbia", key="competitors_list")
 
     st.markdown("<br>", unsafe_allow_html=True)
     
     # Robust reset callback
+        # Aggressive UI Reset Callback
     def reset_app_state():
-        for key in list(st.session_state.keys()):
-            del st.session_state[key]
+        # 1. Force-clear all physical text widgets
+        widget_keys = [
+            "gemini_key", "ahrefs_override_key", "brand_name", 
+            "brand_domain", "brand_genome", "competitors_list", "search_query"
+        ]
+        for key in widget_keys:
+            st.session_state[key] = ""
             
-    if st.button("🔄 Reset Global State", on_click=reset_app_state):
+        # 2. Reset the background math engine
+        st.session_state.learned_weights = {
+            "coverage": 0.25, "authority": 0.20, "mention": 0.20, 
+            "position": 0.15, "semantic": 0.10, "completeness": 0.10
+        }
+        st.session_state.regression_metrics = None
+        st.session_state.last_residuals = None
+        st.session_state.last_y_pred = None
+        st.session_state.is_calibrated = False
+            
+    if st.button(" Reset Global State", on_click=reset_app_state):
         pass
-
+        
     st.markdown("""
     <div style="margin-top: 40px; font-family: 'Rajdhani', sans-serif; color: #8DA3C0; font-size: 13px; line-height: 1.8; border-top: 1px solid rgba(255,255,255,0.1); padding-top: 20px;">
         <div style="font-family: 'Orbitron', sans-serif; font-size: 12px; font-weight: 700; color: #DCEAFB; letter-spacing: 1px; margin-bottom: 8px;">BUILT BY FLAMINGO GROUP</div>
@@ -435,7 +451,7 @@ st.markdown("### 📡 Query Simulation")
 query = st.text_input("Ask ARGOS:", placeholder="What are the best sustainable waterproof jackets for hiking?", key="search_query")
 
 
-if st.button("👁️ Run ARGOS Matrix"):
+if st.button(" Run ARGOS Matrix"):
     api_key = gemini_key_override or gemini_secret
     if not api_key: st.error("API Key required.")
     else:
