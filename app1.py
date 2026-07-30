@@ -581,7 +581,7 @@ OUTPUT DIRECTIVES:
                     """, unsafe_allow_html=True)
                 
                 st.markdown("---")
-                st.markdown("### 📊 Competitive Share-of-Voice Leaderboard")
+                st.markdown("###  Competitive Share-of-Voice Leaderboard")
                 
                 # Enterprise Deduplication Logic
                 comp_agg = {}
@@ -620,11 +620,11 @@ OUTPUT DIRECTIVES:
                 st.markdown("<br>", unsafe_allow_html=True)
                 
                 # Render Actionable Structured SIP Payload
-                st.markdown("### 💉 Optimization Engine: Semantic Payload (SIP™)")
+                st.markdown("###  Optimization Engine: Semantic Payload (SIP™)")
                 st.markdown("""
                 <div style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.4); border-radius: 12px; padding: 22px; color: #D1FAE5; line-height: 1.6; margin-bottom: 20px;">
                     <div style="font-family: 'Orbitron', sans-serif; font-weight: 700; color: #34D399; margin-bottom: 12px; font-size: 15px; letter-spacing: 2px;">
-                        [🎯 ACTIONABLE SIP™ PAYLOAD]
+                        [ ACTIONABLE SIP™ PAYLOAD]
                     </div>
                     Deploy these structured semantic assets onto your domain to maximize entity relevance, train LLMs natively, and close TF-IDF gaps.
                 </div>
@@ -634,20 +634,20 @@ OUTPUT DIRECTIVES:
                 
                 col_s1, col_s2 = st.columns(2)
                 with col_s1:
-                    st.markdown("#### 🔑 Target Keywords")
+                    st.markdown("####  Target Keywords")
                     for kw in sip.target_keywords: st.markdown(f"- `{kw}`")
-                    st.markdown("#### 🧩 Missing Entities")
+                    st.markdown("####  Missing Entities")
                     for me in sip.missing_entities: st.markdown(f"- **{me}**")
-                    st.markdown("#### 🔗 Suggested Anchor Texts")
+                    st.markdown("####  Suggested Anchor Texts")
                     for at in sip.suggested_anchor_texts: st.markdown(f"- {at}")
 
                 with col_s2:
-                    st.markdown("#### 📝 Suggested Headings")
+                    st.markdown("####  Suggested Headings")
                     for h in sip.suggested_headings: st.markdown(f"- {h}")
-                    st.markdown("#### 🌐 Suggested Internal Links")
+                    st.markdown("####  Suggested Internal Links")
                     for il in sip.suggested_internal_links: st.markdown(f"- {il}")
-                    st.markdown(f"#### 🏷️ Suggested Schema\n`{sip.suggested_schema}`")
+                    st.markdown(f"####  Suggested Schema\n`{sip.suggested_schema}`")
 
-                st.markdown("#### ❓ Suggested FAQs to Embed")
+                st.markdown("####  Suggested FAQs to Embed")
                 for faq in sip.suggested_faqs:
                     st.info(faq)
