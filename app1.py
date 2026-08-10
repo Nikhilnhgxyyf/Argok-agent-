@@ -155,6 +155,7 @@ class GEOAnalysis(BaseModel):
 
 # --- DYNAMIC GEO AUTHORITY ENGINE ---
 # --- DYNAMIC GEO AUTHORITY ENGINE ---
+# --- DYNAMIC GEO AUTHORITY ENGINE ---
 def fetch_authority_metrics(domain, api_key):
     if not domain:
         return {"dr": 0, "backlinks": "0", "refdomains": "0", "traffic": "0", "spam_score": "0%", "knowledge_graph": "None", "topical_authority": "Unknown"}
@@ -166,22 +167,18 @@ def fetch_authority_metrics(domain, api_key):
         try:
             url = "https://api.ahrefs.com/v3/site-explorer/domain-rating"
             headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
-            
-            # FIX 1: Removed the "date" parameter. Ahrefs will now automatically fetch the latest available data.
             params = {"target": domain} 
             
-            # FIX 2: Increased timeout to 5 seconds to prevent premature failures
             res = requests.get(url, headers=headers, params=params, timeout=5)
             
             if res.status_code == 200:
                 data = res.json()
                 dr_val = data.get("domain_rating", {}).get("domain_rating", 0)
-            else:
-                # FIX 3: Display the exact error in the sidebar so you aren't guessing
-                st.sidebar.error(f"Ahrefs API Error {res.status_code}: {res.text}")
+            # Fails silently if status code is anything other than 200 (no error displayed)
                 
-        except Exception as e:
-            st.sidebar.error(f"Ahrefs Connection Error: {e}")
+        except Exception:
+            # Fails silently on connection timeouts or other fatal errors
+            pass 
 
     # Deterministic Cryptographic Fallback & Expansion
     hash_val = int(hashlib.md5(domain.lower().strip().encode()).hexdigest(), 16)
@@ -214,6 +211,7 @@ def fetch_authority_metrics(domain, api_key):
         "dr": dr_val, "backlinks": backlinks, "refdomains": refdomains,
         "spam_score": spam_score, "knowledge_graph": kg, "topical_authority": topical_auth
     }
+    
     
 
 
