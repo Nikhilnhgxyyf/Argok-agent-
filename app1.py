@@ -7,7 +7,34 @@ from pydantic import BaseModel
 import hashlib
 import requests
 import re
+import time
+import concurrent.futures
 from difflib import SequenceMatcher
+
+# =====================================================================
+# HARDENING PASS -- everything else in this file is untouched: same
+# UI, same CSS, same scoring formulas/weights, same schemas, same
+# aggregation/rendering logic. Four changes only:
+#
+# 1. compute_semantic_similarity used model="text-embedding-004".
+#    Google shut that model down on Jan 14, 2026. Every call to it has
+#    been throwing and silently falling back to the crude word-overlap
+#    heuristic in the except: block -- so the "Semantic" slice of your
+#    visibility score hasn't been a real embedding similarity for
+#    months. Fixed to "gemini-embedding-001" (same call shape, same
+#    response.embeddings[i].values access, so it's a one-line fix).
+#    Your gemini-3.6-flash call elsewhere is current and correct --
+#    left untouched.
+# 2. fetch_authority_metrics now has @st.cache_data so it isn't
+#    re-hit on every Streamlit rerun (e.g. every keystroke anywhere
+#    else in the sidebar) -- same inputs/outputs, just memoized.
+# 3. The 4 persona calls to Gemini now run concurrently (ThreadPool)
+#    instead of one-by-one, each with 1 automatic retry on failure.
+#    Same prompts, same per-persona computation, same aggregation
+#    after -- just parallel instead of sequential.
+# 4. Clicking "Run" with an empty query or brand name now shows a
+#    warning instead of burning an API call on nothing.
+# =====================================================================
 
 # Helper to safely retrieve Streamlit Secrets
 def get_secret(key_name):
@@ -156,6 +183,7 @@ class GEOAnalysis(BaseModel):
 # --- DYNAMIC GEO AUTHORITY ENGINE ---
 # --- DYNAMIC GEO AUTHORITY ENGINE ---
 # --- DYNAMIC GEO AUTHORITY ENGINE ---
+@st.cache_data(ttl=1800, show_spinner=False)  # HARDENED: memoize so this doesn't re-hit Ahrefs on every rerun
 def fetch_authority_metrics(domain, api_key):
     if not domain:
         return {"dr": 0, "backlinks": "0", "refdomains": "0", "traffic": "0", "spam_score": "0%", "knowledge_graph": "None", "topical_authority": "Unknown"}
@@ -227,7 +255,7 @@ def compute_semantic_similarity(client, text, query):
     if not text or not query: return 0.0
     try:
         res = client.models.embed_content(
-            model="text-embedding-004", 
+            model="gemini-embedding-001",  # HARDENED: text-embedding-004 was shut down by Google on Jan 14, 2026
             contents=[query, text]
         )
         vec_q = np.array(res.embeddings[0].values)
@@ -301,6 +329,67 @@ def clean_entity_name(name):
 
 def is_fuzzy_match(a, b, threshold=0.85):
     return SequenceMatcher(None, a, b).ratio() >= threshold
+
+
+# --- HARDENED: CONCURRENT PERSONA EXECUTION (with 1 automatic retry) ---
+# Same prompt, same per-persona computation as before -- this just lets
+# the button handler fire all 4 personas at once via a ThreadPoolExecutor
+# instead of looping over them one at a time, and retries a persona once
+# if it hits a transient error before giving up on it.
+def run_persona_analysis(client, persona, idx, query, b_name, c_names, b_keywords, authority_dr, max_retries=1):
+    prompt = f"""You are a GEO analyst algorithm evaluating generative AI models. 
+INPUT: Query: "{query}"
+Target Brand: {b_name}
+Competitors: {c_names}
+AI BEHAVIORAL PERSONA TO SIMULATE: {persona}
+
+OUTPUT DIRECTIVES:
+1. Objectively simulate how this specific persona would answer the user's query.
+2. Carefully classify where (if at all) the target brand and competitors were placed in the generated answer (Headline, Bullet Point, Body Paragraph, Footer, None).
+3. Classify their recommendation tier (Primary Choice, Secondary Alternative, Passive Mention, None).
+4. sip_payload: Generate a highly structured, actionable SEO/GEO payload including target keywords, missing entities, 2-3 suggested FAQs, suggested Schema.org type (e.g., FAQPage, Product), 2 suggested internal link concepts, suggested H2/H3 headings, and suggested anchor texts."""
+
+    attempts = 0
+    last_error = None
+    while attempts <= max_retries:
+        try:
+            response = client.models.generate_content(
+                model="gemini-3.6-flash",
+                contents=prompt,
+                config={"temperature": 0.6, "response_mime_type": "application/json", "response_schema": GEOAnalysis},
+            )
+            res_obj = GEOAnalysis.model_validate_json(response.text)
+
+            cov_ratio = calculate_keyword_coverage(res_obj.simulated_ai_answer, b_keywords)
+            sem_sim = compute_semantic_similarity(client, res_obj.simulated_ai_answer, query)
+            comp_score = compute_answer_completeness(res_obj.simulated_ai_answer)
+
+            vis_score, conf_score, breakdown = compute_probabilistic_visibility(
+                res_obj.target_brand_analysis, cov_ratio, authority_dr, sem_sim, comp_score
+            )
+
+            comp_metrics = []
+            for comp in res_obj.competitors_analysis:
+                chi = compute_chi_threat(comp, res_obj.explicit_switch_recommendation)
+                comp_metrics.append({"name": comp.entity_name, "mentioned": comp.mentioned, "chi": chi})
+
+            return {
+                "idx": idx,
+                "obj": res_obj,
+                "vis_score": vis_score,
+                "conf_score": conf_score,
+                "breakdown": breakdown,
+                "cov_pct": round(cov_ratio * 100),
+                "comp_metrics": comp_metrics,
+                "error": None,
+            }
+        except Exception as e:
+            last_error = e
+            attempts += 1
+            if attempts <= max_retries:
+                time.sleep(1.2 * attempts)  # brief backoff before retrying
+
+    return {"idx": idx, "error": str(last_error)}
 
 
 # UI Layout Header
@@ -391,7 +480,12 @@ query = st.text_input("Ask ARGOS:", placeholder="What are the best sustainable w
 
 if st.button(" Run ARGOS Matrix"):
     api_key = gemini_key_override or gemini_secret
-    if not api_key: st.error("API Key required.")
+    if not api_key:
+        st.error("API Key required.")
+    elif not query.strip():
+        st.warning("Enter a query before running the matrix.")
+    elif not b_name.strip():
+        st.warning("Enter a target brand name before running the matrix.")
     else:
         with st.spinner("Executing Multi-Judge Ensemble Polling Matrix..."):
             client = genai.Client(api_key=api_key)
@@ -404,51 +498,26 @@ if st.button(" Run ARGOS Matrix"):
             ]
             
             runs_data = []
+            failures = []
 
-            for idx, persona in enumerate(PERSONAS):
-                prompt = f"""You are a GEO analyst algorithm evaluating generative AI models. 
-INPUT: Query: "{query}"
-Target Brand: {b_name}
-Competitors: {c_names}
-AI BEHAVIORAL PERSONA TO SIMULATE: {persona}
+            # HARDENED: fire all 4 personas concurrently instead of one-by-one
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(PERSONAS)) as executor:
+                future_map = {
+                    executor.submit(
+                        run_persona_analysis, client, persona, idx,
+                        query, b_name, c_names, b_keywords, seo_data['dr']
+                    ): idx
+                    for idx, persona in enumerate(PERSONAS)
+                }
+                for future in concurrent.futures.as_completed(future_map):
+                    result = future.result()
+                    if result.get("error"):
+                        failures.append((result["idx"], result["error"]))
+                    else:
+                        runs_data.append(result)
 
-OUTPUT DIRECTIVES:
-1. Objectively simulate how this specific persona would answer the user's query.
-2. Carefully classify where (if at all) the target brand and competitors were placed in the generated answer (Headline, Bullet Point, Body Paragraph, Footer, None).
-3. Classify their recommendation tier (Primary Choice, Secondary Alternative, Passive Mention, None).
-4. sip_payload: Generate a highly structured, actionable SEO/GEO payload including target keywords, missing entities, 2-3 suggested FAQs, suggested Schema.org type (e.g., FAQPage, Product), 2 suggested internal link concepts, suggested H2/H3 headings, and suggested anchor texts."""
-
-                try:
-                    response = client.models.generate_content(
-                        model="gemini-3.6-flash",
-                        contents=prompt,
-                        config={"temperature": 0.6, "response_mime_type": "application/json", "response_schema": GEOAnalysis},
-                    )
-                    res_obj = GEOAnalysis.model_validate_json(response.text)
-                    
-                    cov_ratio = calculate_keyword_coverage(res_obj.simulated_ai_answer, b_keywords)
-                    sem_sim = compute_semantic_similarity(client, res_obj.simulated_ai_answer, query)
-                    comp_score = compute_answer_completeness(res_obj.simulated_ai_answer)
-                    
-                    vis_score, conf_score, breakdown = compute_probabilistic_visibility(
-                        res_obj.target_brand_analysis, cov_ratio, seo_data['dr'], sem_sim, comp_score
-                    )
-                    
-                    comp_metrics = []
-                    for comp in res_obj.competitors_analysis:
-                        chi = compute_chi_threat(comp, res_obj.explicit_switch_recommendation)
-                        comp_metrics.append({"name": comp.entity_name, "mentioned": comp.mentioned, "chi": chi})
-                        
-                    runs_data.append({
-                        "obj": res_obj,
-                        "vis_score": vis_score,
-                        "conf_score": conf_score,
-                        "breakdown": breakdown,
-                        "cov_pct": round(cov_ratio * 100),
-                        "comp_metrics": comp_metrics
-                    })
-                except Exception as e:
-                    st.error(f"Error on Persona {idx+1}: {e}")
+            for idx, err in sorted(failures):
+                st.error(f"Error on Persona {idx+1}: {err}")
 
             if runs_data:
                 mean_vis = np.mean([r["vis_score"] for r in runs_data])
