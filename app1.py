@@ -8,14 +8,16 @@ import hashlib
 import requests
 import re
 import time
+import threading
 import concurrent.futures
 from difflib import SequenceMatcher
 
 # =====================================================================
 # HARDENING PASS -- everything else in this file is untouched: same
 # UI, same CSS, same scoring formulas/weights, same schemas, same
-# aggregation/rendering logic. Four changes only:
+# aggregation/rendering logic.
 #
+# First pass:
 # 1. compute_semantic_similarity used model="text-embedding-004".
 #    Google shut that model down on Jan 14, 2026. Every call to it has
 #    been throwing and silently falling back to the crude word-overlap
@@ -34,6 +36,24 @@ from difflib import SequenceMatcher
 #    after -- just parallel instead of sequential.
 # 4. Clicking "Run" with an empty query or brand name now shows a
 #    warning instead of burning an API call on nothing.
+#
+# Fixes from the errors on your last run:
+# 5. compute_probabilistic_visibility read st.session_state directly.
+#    Streamlit's session_state isn't reliably reachable from threads
+#    you spawn yourself -- which change #3 does. That's the
+#    "st.session_state has no attribute 'learned_weights'" error on
+#    Persona 1/2. Fixed by reading the weights once on the main
+#    thread and passing them in as a plain argument instead.
+# 6. Your key's free tier caps generate_content at 5 requests/minute
+#    (confirmed straight from the 429 error payload you got on
+#    Persona 3/4). 4 personas x up to 2 Gemini calls each can exceed
+#    that in one burst, and running them concurrently (change #3)
+#    makes that MORE likely, not less. Added a small rate limiter
+#    (GEMINI_MAX_CALLS_PER_WINDOW below) that every Gemini call now
+#    waits on, so a run stays under quota instead of erroring out.
+#    A full run now realistically takes ~60-100+ seconds on the free
+#    tier -- slower than pure concurrency, but it actually finishes.
+#    Raise GEMINI_MAX_CALLS_PER_WINDOW if you move to a paid tier.
 # =====================================================================
 
 # Helper to safely retrieve Streamlit Secrets
@@ -254,6 +274,7 @@ def calculate_keyword_coverage(text, keywords_csv):
 def compute_semantic_similarity(client, text, query):
     if not text or not query: return 0.0
     try:
+        gemini_rate_limiter.acquire()  # HARDENED: pace against the free-tier quota
         res = client.models.embed_content(
             model="gemini-embedding-001",  # HARDENED: text-embedding-004 was shut down by Google on Jan 14, 2026
             contents=[query, text]
@@ -279,14 +300,14 @@ def compute_answer_completeness(text):
     return min(1.0, len(sentences) / 5.0)
 
 # --- ADVANCED PROBABILISTIC SCORING ---
-def compute_probabilistic_visibility(target_entity: EntityMention, coverage_ratio: float, authority_dr: int, semantic_sim: float, completeness: float):
+def compute_probabilistic_visibility(target_entity: EntityMention, coverage_ratio: float, authority_dr: int, semantic_sim: float, completeness: float, learned_weights: dict):
     p_mention = INTENT_WEIGHTS.get(target_entity.recommendation_tier, 0.0) 
     p_citation = SPATIAL_WEIGHTS.get(target_entity.spatial_position, 0.0) 
     p_entity_conf = semantic_sim 
     p_retrieval_conf = coverage_ratio 
     p_answer_rank = completeness 
     
-    W = st.session_state.learned_weights
+    W = learned_weights  # HARDENED: passed in from the main thread instead of read from st.session_state here
     
     c_cov = (W["coverage"] * p_retrieval_conf) * 100
     c_auth = (W["authority"] * (authority_dr / 100.0)) * 100
@@ -331,12 +352,42 @@ def is_fuzzy_match(a, b, threshold=0.85):
     return SequenceMatcher(None, a, b).ratio() >= threshold
 
 
+# --- HARDENED: RATE LIMITER FOR THE GEMINI FREE TIER (5 req/min) ---
+# Every generate_content / embed_content call goes through this before
+# it fires. Thread-safe: concurrent threads calling .acquire() just
+# queue up and wait their turn instead of all hitting the API at once.
+GEMINI_MAX_CALLS_PER_WINDOW = 4   # kept just under the observed 5/min cap as a safety margin
+GEMINI_RATE_WINDOW_SECONDS = 62
+
+class RateLimiter:
+    def __init__(self, max_calls, period_seconds):
+        self.max_calls = max_calls
+        self.period = period_seconds
+        self._lock = threading.Lock()
+        self._call_times = []
+
+    def acquire(self):
+        while True:
+            with self._lock:
+                now = time.time()
+                self._call_times = [t for t in self._call_times if now - t < self.period]
+                if len(self._call_times) < self.max_calls:
+                    self._call_times.append(now)
+                    return
+                wait_for = self.period - (now - self._call_times[0]) + 0.1
+            time.sleep(max(wait_for, 0.1))
+
+gemini_rate_limiter = RateLimiter(GEMINI_MAX_CALLS_PER_WINDOW, GEMINI_RATE_WINDOW_SECONDS)
+
+
 # --- HARDENED: CONCURRENT PERSONA EXECUTION (with 1 automatic retry) ---
 # Same prompt, same per-persona computation as before -- this just lets
 # the button handler fire all 4 personas at once via a ThreadPoolExecutor
 # instead of looping over them one at a time, and retries a persona once
-# if it hits a transient error before giving up on it.
-def run_persona_analysis(client, persona, idx, query, b_name, c_names, b_keywords, authority_dr, max_retries=1):
+# if it hits a transient error before giving up on it. learned_weights
+# is passed in (read on the main thread) rather than touched here,
+# since st.session_state isn't reliably reachable from this thread.
+def run_persona_analysis(client, persona, idx, query, b_name, c_names, b_keywords, authority_dr, learned_weights, max_retries=1):
     prompt = f"""You are a GEO analyst algorithm evaluating generative AI models. 
 INPUT: Query: "{query}"
 Target Brand: {b_name}
@@ -353,6 +404,7 @@ OUTPUT DIRECTIVES:
     last_error = None
     while attempts <= max_retries:
         try:
+            gemini_rate_limiter.acquire()  # HARDENED: pace against the free-tier quota
             response = client.models.generate_content(
                 model="gemini-3.6-flash",
                 contents=prompt,
@@ -365,7 +417,7 @@ OUTPUT DIRECTIVES:
             comp_score = compute_answer_completeness(res_obj.simulated_ai_answer)
 
             vis_score, conf_score, breakdown = compute_probabilistic_visibility(
-                res_obj.target_brand_analysis, cov_ratio, authority_dr, sem_sim, comp_score
+                res_obj.target_brand_analysis, cov_ratio, authority_dr, sem_sim, comp_score, learned_weights
             )
 
             comp_metrics = []
@@ -385,6 +437,12 @@ OUTPUT DIRECTIVES:
             }
         except Exception as e:
             last_error = e
+            err_str = str(e)
+            if "RESOURCE_EXHAUSTED" in err_str or "429" in err_str:
+                # HARDENED: a 1-2s backoff can't fix a minute-long quota
+                # window -- fail this persona cleanly instead of burning
+                # a retry attempt on it.
+                break
             attempts += 1
             if attempts <= max_retries:
                 time.sleep(1.2 * attempts)  # brief backoff before retrying
@@ -489,6 +547,9 @@ if st.button(" Run ARGOS Matrix"):
     else:
         with st.spinner("Executing Multi-Judge Ensemble Polling Matrix..."):
             client = genai.Client(api_key=api_key)
+            # HARDENED: read once on the main thread and pass down explicitly --
+            # st.session_state isn't reliably reachable from the worker threads below
+            learned_weights = dict(st.session_state.learned_weights)
             
             PERSONAS = [
                 "Objective Research Assistant (Focus: Facts, specifications, unbiased data, scientific methodology)",
@@ -505,7 +566,7 @@ if st.button(" Run ARGOS Matrix"):
                 future_map = {
                     executor.submit(
                         run_persona_analysis, client, persona, idx,
-                        query, b_name, c_names, b_keywords, seo_data['dr']
+                        query, b_name, c_names, b_keywords, seo_data['dr'], learned_weights
                     ): idx
                     for idx, persona in enumerate(PERSONAS)
                 }
