@@ -783,7 +783,7 @@ if st.button(" Run ARGOS Matrix"):
                 # Enterprise Deduplication Logic
                 comp_agg = {}
                 for r in runs_data:
-                    for c in r["com_metrics"]:
+                    for c in r["comp_metrics"]:
                         raw_name = c["name"]
                         cleaned = clean_entity_name(raw_name)
                         
