@@ -5,6 +5,8 @@ plotly
 google-genai>=1.30.0
 pydantic
 requests
+gspread
+google-auth
 
 
 
