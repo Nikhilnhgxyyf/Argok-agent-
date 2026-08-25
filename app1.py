@@ -3,7 +3,7 @@ import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
 from google import genai
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import hashlib
 import requests
 import re
@@ -54,6 +54,36 @@ from difflib import SequenceMatcher
 #    A full run now realistically takes ~60-100+ seconds on the free
 #    tier -- slower than pure concurrency, but it actually finishes.
 #    Raise GEMINI_MAX_CALLS_PER_WINDOW if you move to a paid tier.
+#
+# The exhaustive platform_audit_trail (added after this) has no cap on
+# how many platforms it lists, which raises real truncation risk on a
+# free-tier model. Addressed without shrinking the audit itself:
+# 7. max_output_tokens is now explicit at 65,536 (gemini-3.6-flash's
+#    real ceiling, confirmed from Google's own model card) instead of
+#    left unset.
+# 8. thinking_level is set to "low" (Gemini 3.x defaults to "medium").
+#    Thinking tokens and output tokens share the SAME 65,536 budget --
+#    confirmed from Google's own SDK issue tracker -- so a lower
+#    thinking level leaves more of that budget for the actual
+#    exhaustive content instead of invisible reasoning. This doesn't
+#    weaken schema validity (response_schema enforces that
+#    independently); "low" is also what Google itself recommends for
+#    high-volume extraction/classification tasks, which is what this
+#    audit fundamentally is.
+# 9. If a response still hits the ceiling, structured output returns
+#    an empty response rather than a partial/truncated one -- so
+#    finish_reason is checked explicitly for MAX_TOKENS right after
+#    the call, instead of that surfacing as a confusing generic
+#    parsing error.
+# 10. missing_specifics now carries a schema-level hint to stay to one
+#     concise sentence, and the prompt says the same: spend the
+#     "exhaustive" effort on covering MORE platforms, not longer text
+#     per platform. Breadth of coverage is preserved; per-item bulk
+#     is not.
+# 11. max_retries is now 2 (was 1) given the larger, more complex
+#     response -- retries already go through the same rate limiter,
+#     so this doesn't bypass free-tier pacing, just gives a persona
+#     one more chance if a specific attempt runs long.
 # =====================================================================
 
 # Helper to safely retrieve Streamlit Secrets
@@ -180,6 +210,13 @@ class EntityMention(BaseModel):
     recommendation_tier: str 
     sentiment_score: float 
 
+class PlatformAuditItem(BaseModel):
+    platform_name: str
+    specific_page_or_url: str
+    platform_type: str
+    missing_specifics: str = Field(description="One concise sentence, not a paragraph -- prioritize covering more platforms over writing more per platform.")
+    impact_level: str
+
 class SIPPayload(BaseModel):
     target_keywords: list[str]
     missing_entities: list[str]
@@ -188,6 +225,7 @@ class SIPPayload(BaseModel):
     suggested_internal_links: list[str]
     suggested_headings: list[str]
     suggested_anchor_texts: list[str]
+    platform_audit_trail: list[PlatformAuditItem]
 
 class GEOAnalysis(BaseModel):
     verdict: str
@@ -387,7 +425,7 @@ gemini_rate_limiter = RateLimiter(GEMINI_MAX_CALLS_PER_WINDOW, GEMINI_RATE_WINDO
 # if it hits a transient error before giving up on it. learned_weights
 # is passed in (read on the main thread) rather than touched here,
 # since st.session_state isn't reliably reachable from this thread.
-def run_persona_analysis(client, persona, idx, query, b_name, c_names, b_keywords, authority_dr, learned_weights, max_retries=1):
+def run_persona_analysis(client, persona, idx, query, b_name, c_names, b_keywords, authority_dr, learned_weights, max_retries=2):
     prompt = f"""You are a GEO analyst algorithm evaluating generative AI models. 
 INPUT: Query: "{query}"
 Target Brand: {b_name}
@@ -398,7 +436,15 @@ OUTPUT DIRECTIVES:
 1. Objectively simulate how this specific persona would answer the user's query.
 2. Carefully classify where (if at all) the target brand and competitors were placed in the generated answer (Headline, Bullet Point, Body Paragraph, Footer, None).
 3. Classify their recommendation tier (Primary Choice, Secondary Alternative, Passive Mention, None).
-4. sip_payload: Generate a highly structured, actionable SEO/GEO payload including target keywords, missing entities, 2-3 suggested FAQs, suggested Schema.org type (e.g., FAQPage, Product), 2 suggested internal link concepts, suggested H2/H3 headings, and suggested anchor texts."""
+4. sip_payload: Generate a highly structured, actionable SEO/GEO payload including target keywords, missing entities, suggested FAQs, suggested Schema.org type, suggested internal link concepts, suggested H2/H3 headings, suggested anchor texts, and an EXHAUSTIVE platform_audit_trail.
+   - EXHAUSTIVE PLATFORM AUDIT DIRECTIVE: You MUST evaluate EVERY key web platform, directory, marketplace, forum, knowledge base, and official site page relevant to this brand and query space. DO NOT limit or cap the number of platforms audited. Keep each individual entry concise -- spend your effort covering MORE platforms, not writing longer text per platform.
+   - For EVERY platform evaluated, provide:
+     * platform_name: The name of the website or network (e.g., Official Brand Site, Careers360, Amazon, G2, Reddit, Shiksha, Wikipedia)
+     * specific_page_or_url: The targeted section or page (e.g., /placements, /product-reviews, /pricing-page, /discussion-forum)
+     * platform_type: Category (e.g., Official Portal, Education Directory, E-Commerce, Review Site, Community Forum)
+     * missing_specifics: EXPLICIT DETAIL of what exact data, entity relationship, schema, or information is missing on that specific platform or page -- one concise sentence
+     * impact_level: High, Medium, or Low"""
+
 
     attempts = 0
     last_error = None
@@ -408,8 +454,39 @@ OUTPUT DIRECTIVES:
             response = client.models.generate_content(
                 model="gemini-3.6-flash",
                 contents=prompt,
-                config={"temperature": 0.6, "response_mime_type": "application/json", "response_schema": GEOAnalysis},
+                config={
+                    "temperature": 0.4,
+                    "response_mime_type": "application/json",
+                    "response_schema": GEOAnalysis,
+                    "max_output_tokens": 65536,  # HARDENED: gemini-3.6-flash's real ceiling, made explicit
+                    "thinking_config": {"thinking_level": "low"},  # HARDENED: see note below
+                },
             )
+
+            # HARDENED: thinking tokens and output tokens share the same
+            # max_output_tokens budget on Gemini 3.x -- Google's own default
+            # thinking level ("medium") can eat into the room needed for an
+            # exhaustive, open-ended platform audit. "low" is the level Google
+            # itself recommends for high-volume extraction/classification tasks
+            # like this one, which frees up more of the 65,536-token ceiling
+            # for the actual visible output. This doesn't reduce the schema's
+            # structural validity (that's enforced independently by
+            # response_schema) -- it just leaves more room for the exhaustive
+            # content you actually asked for. If a response still hits the
+            # ceiling, structured output returns an empty response rather
+            # than a partial one, so check finish_reason explicitly instead
+            # of letting it fail on a confusing empty/None response:
+            finish_reason = None
+            try:
+                finish_reason = str(response.candidates[0].finish_reason)
+            except Exception:
+                pass
+            if finish_reason and "MAX_TOKENS" in finish_reason:
+                raise RuntimeError(
+                    "Response hit the 65,536-token ceiling before finishing (MAX_TOKENS) -- "
+                    "the exhaustive platform audit ran out of room on this attempt."
+                )
+
             res_obj = GEOAnalysis.model_validate_json(response.text)
 
             cov_ratio = calculate_keyword_coverage(res_obj.simulated_ai_answer, b_keywords)
@@ -735,3 +812,21 @@ if st.button(" Run ARGOS Matrix"):
                 st.markdown("####  Suggested FAQs to Embed")
                 for faq in sip.suggested_faqs:
                     st.info(faq)
+                    
+                # --- EXHAUSTIVE PLATFORM & PAGE AUDIT TRAIL UI ---
+                st.markdown("---")
+                st.markdown("### Exhaustive Platform & Page Source Audit Trail")
+                st.markdown("<span style='color: #8DA3C0; font-size: 14px;'>Itemized audit detailing exact missing information, entity gaps, and placement errors across every evaluated web property and page.</span><br><br>", unsafe_allow_html=True)
+                
+                if sip.platform_audit_trail:
+                    audit_data = []
+                    for item in sip.platform_audit_trail:
+                        audit_data.append({
+                            "Platform / Source": item.platform_name,
+                            "Page / Section": item.specific_page_or_url,
+                            "Category": item.platform_type,
+                            "Specific Missing Information / Gap": item.missing_specifics,
+                            "Impact Level": item.impact_level
+                        })
+                    audit_df = pd.DataFrame(audit_data)
+                    st.dataframe(audit_df, use_container_width=True, hide_index=True) 
