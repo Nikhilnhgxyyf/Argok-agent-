@@ -783,7 +783,7 @@ if st.button(" Run ARGOS Matrix"):
                 # Enterprise Deduplication Logic
                 comp_agg = {}
                 for r in runs_data:
-                    for c in r["comp_metrics"]:
+                    for c in r["com_metrics"]:
                         raw_name = c["name"]
                         cleaned = clean_entity_name(raw_name)
                         
@@ -800,7 +800,8 @@ if st.button(" Run ARGOS Matrix"):
                         if c["mentioned"]:
                             comp_agg[matched_key]["mentions"] += 1
                         comp_agg[matched_key]["chi_sum"] += c["chi"]
-              leaderboard = []
+                        
+                leaderboard = []
                 for matched_key, data in comp_agg.items():
                     avg_chi = data["chi_sum"] / len(runs_data)
                     leaderboard.append({"Entity": data["display_name"], "Mentions (out of 4)": data["mentions"], "Mean Threat Score (CHI)": round(avg_chi, 1)})
