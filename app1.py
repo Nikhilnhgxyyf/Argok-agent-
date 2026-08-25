@@ -11,6 +11,10 @@ import time
 import threading
 import concurrent.futures
 from difflib import SequenceMatcher
+import json
+from datetime import datetime, timezone
+import gspread
+from google.oauth2.service_account import Credentials
 
 # =====================================================================
 # HARDENING PASS -- everything else in this file is untouched: same
@@ -418,6 +422,38 @@ class RateLimiter:
 gemini_rate_limiter = RateLimiter(GEMINI_MAX_CALLS_PER_WINDOW, GEMINI_RATE_WINDOW_SECONDS)
 
 
+# --- NEW: FREE, PERSISTENT RUN LOGGING (GOOGLE SHEETS) ---
+# Logs one row per completed "Run ARGOS Matrix" click: the inputs (query,
+# brand, domain, competitors, keywords) and the consensus output (scores,
+# verdict, and the full result as JSON so nothing is lost). Requires a
+# one-time setup (service account + a target sheet -- see chat for the
+# exact steps) via two secrets: st.secrets["gcp_service_account"] (the
+# service account JSON, pasted as a TOML table) and st.secrets["GSHEET_ID"]
+# (the sheet's ID from its URL). Wrapped so a logging failure (missing
+# secrets, network hiccup, sheet not shared yet) can NEVER break the
+# actual ARGOS analysis above it -- it only shows a soft warning.
+@st.cache_resource(show_spinner=False)
+def get_gsheet_client():
+    scopes = ["https://www.googleapis.com/auth/spreadsheets"]
+    creds = Credentials.from_service_account_info(dict(st.secrets["gcp_service_account"]), scopes=scopes)
+    return gspread.authorize(creds)
+
+def log_run_to_sheet(query, b_name, b_domain, c_names, b_keywords, mean_vis, mean_conf, consensus_result):
+    try:
+        gc = get_gsheet_client()
+        sheet = gc.open_by_key(st.secrets["GSHEET_ID"]).sheet1
+        sheet.append_row([
+            datetime.now(timezone.utc).isoformat(),
+            query, b_name, b_domain, c_names, b_keywords,
+            round(mean_vis, 2), round(mean_conf, 2),
+            consensus_result.verdict,
+            json.dumps(consensus_result.model_dump()),
+        ])
+        st.caption(" Logged to your ARGOS run history sheet.")
+    except Exception as e:
+        st.warning(f"Couldn't log this run to the sheet ({e}) -- your results above are unaffected.")
+
+
 # --- HARDENED: CONCURRENT PERSONA EXECUTION (with 1 automatic retry) ---
 # Same prompt, same per-persona computation as before -- this just lets
 # the button handler fire all 4 personas at once via a ThreadPoolExecutor
@@ -764,8 +800,7 @@ if st.button(" Run ARGOS Matrix"):
                         if c["mentioned"]:
                             comp_agg[matched_key]["mentions"] += 1
                         comp_agg[matched_key]["chi_sum"] += c["chi"]
-                        
-                leaderboard = []
+              leaderboard = []
                 for matched_key, data in comp_agg.items():
                     avg_chi = data["chi_sum"] / len(runs_data)
                     leaderboard.append({"Entity": data["display_name"], "Mentions (out of 4)": data["mentions"], "Mean Threat Score (CHI)": round(avg_chi, 1)})
@@ -815,7 +850,7 @@ if st.button(" Run ARGOS Matrix"):
                     
                 # --- EXHAUSTIVE PLATFORM & PAGE AUDIT TRAIL UI ---
                 st.markdown("---")
-                st.markdown("### Exhaustive Platform & Page Source Audit Trail")
+                st.markdown("###  Exhaustive Platform & Page Source Audit Trail")
                 st.markdown("<span style='color: #8DA3C0; font-size: 14px;'>Itemized audit detailing exact missing information, entity gaps, and placement errors across every evaluated web property and page.</span><br><br>", unsafe_allow_html=True)
                 
                 if sip.platform_audit_trail:
@@ -829,4 +864,7 @@ if st.button(" Run ARGOS Matrix"):
                             "Impact Level": item.impact_level
                         })
                     audit_df = pd.DataFrame(audit_data)
-                    st.dataframe(audit_df, use_container_width=True, hide_index=True) 
+                    st.dataframe(audit_df, use_container_width=True, hide_index=True)
+
+                # NEW: log this run's input + consensus output to the sheet, last, so this never delays the results above
+                log_run_to_sheet(query, b_name, b_domain, c_names, b_keywords, mean_vis, mean_conf, consensus_result)
