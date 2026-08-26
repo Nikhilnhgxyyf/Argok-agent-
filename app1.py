@@ -65,20 +65,23 @@ from google.oauth2.service_account import Credentials
 # 7. max_output_tokens is now explicit at 65,536 (gemini-3.6-flash's
 #    real ceiling, confirmed from Google's own model card) instead of
 #    left unset.
-# 8. thinking_level is set to "low" (Gemini 3.x defaults to "medium").
-#    Thinking tokens and output tokens share the SAME 65,536 budget --
-#    confirmed from Google's own SDK issue tracker -- so a lower
-#    thinking level leaves more of that budget for the actual
-#    exhaustive content instead of invisible reasoning. This doesn't
-#    weaken schema validity (response_schema enforces that
-#    independently); "low" is also what Google itself recommends for
-#    high-volume extraction/classification tasks, which is what this
-#    audit fundamentally is.
+# 8. thinking_level starts at "medium" -- gemini-3.6-flash's own real
+#    default, full reasoning depth, nothing pre-emptively reduced.
+#    (An earlier version of this fix set it to "low" for every call to
+#    guarantee headroom for the exhaustive audit -- that traded away
+#    analysis quality by default, which wasn't the right call without
+#    saying so. Corrected: see #9.)
 # 9. If a response still hits the ceiling, structured output returns
 #    an empty response rather than a partial/truncated one -- so
 #    finish_reason is checked explicitly for MAX_TOKENS right after
 #    the call, instead of that surfacing as a confusing generic
 #    parsing error.
+# 9. If (and only if) that check finds a response actually hit the
+#    ceiling, thinking_level drops to "low" for that persona's NEXT
+#    attempt only -- trading depth for headroom purely as a recovery
+#    step, with actual evidence it's needed, not as a default for
+#    every call. Any other kind of failure retries at full "medium"
+#    depth again.
 # 10. missing_specifics now carries a schema-level hint to stay to one
 #     concise sentence, and the prompt says the same: spend the
 #     "exhaustive" effort on covering MORE platforms, not longer text
@@ -449,7 +452,7 @@ def log_run_to_sheet(query, b_name, b_domain, c_names, b_keywords, mean_vis, mea
             consensus_result.verdict,
             json.dumps(consensus_result.model_dump()),
         ])
-        st.caption(" Logged to your ARGOS run history sheet.")
+        st.caption("✅ Logged to your ARGOS run history sheet.")
     except Exception as e:
         st.warning(f"Couldn't log this run to the sheet ({e}) -- your results above are unaffected.")
 
@@ -484,6 +487,7 @@ OUTPUT DIRECTIVES:
 
     attempts = 0
     last_error = None
+    thinking_level = "medium"  # HARDENED: start at gemini-3.6-flash's own default -- full reasoning depth, nothing held back by default
     while attempts <= max_retries:
         try:
             gemini_rate_limiter.acquire()  # HARDENED: pace against the free-tier quota
@@ -495,29 +499,27 @@ OUTPUT DIRECTIVES:
                     "response_mime_type": "application/json",
                     "response_schema": GEOAnalysis,
                     "max_output_tokens": 65536,  # HARDENED: gemini-3.6-flash's real ceiling, made explicit
-                    "thinking_config": {"thinking_level": "low"},  # HARDENED: see note below
+                    "thinking_config": {"thinking_level": thinking_level},  # HARDENED: see note below
                 },
             )
 
             # HARDENED: thinking tokens and output tokens share the same
-            # max_output_tokens budget on Gemini 3.x -- Google's own default
-            # thinking level ("medium") can eat into the room needed for an
-            # exhaustive, open-ended platform audit. "low" is the level Google
-            # itself recommends for high-volume extraction/classification tasks
-            # like this one, which frees up more of the 65,536-token ceiling
-            # for the actual visible output. This doesn't reduce the schema's
-            # structural validity (that's enforced independently by
-            # response_schema) -- it just leaves more room for the exhaustive
-            # content you actually asked for. If a response still hits the
-            # ceiling, structured output returns an empty response rather
-            # than a partial one, so check finish_reason explicitly instead
-            # of letting it fail on a confusing empty/None response:
+            # max_output_tokens budget on Gemini 3.x. Rather than pre-emptively
+            # trading reasoning depth for headroom on every call, this only
+            # drops thinking_level to "low" on a retry that specifically
+            # follows a demonstrated MAX_TOKENS overflow below -- so quality
+            # is never sacrificed unless there's already evidence this exact
+            # response needs the room. If a response still hits the ceiling,
+            # structured output returns an empty response rather than a
+            # partial one, so check finish_reason explicitly instead of
+            # letting it fail on a confusing empty/None response:
             finish_reason = None
             try:
                 finish_reason = str(response.candidates[0].finish_reason)
             except Exception:
                 pass
             if finish_reason and "MAX_TOKENS" in finish_reason:
+                thinking_level = "low"  # only affects the NEXT attempt, and only because this one demonstrably ran out of room
                 raise RuntimeError(
                     "Response hit the 65,536-token ceiling before finishing (MAX_TOKENS) -- "
                     "the exhaustive platform audit ran out of room on this attempt."
@@ -707,7 +709,7 @@ if st.button(" Run ARGOS Matrix"):
                 st.success(f"Consensus Fusion Engine complete. Evaluated across {len(PERSONAS)} behavioral personas.")
 
                 vis_color = "#34D399" if mean_vis > 65 else "#F87171"
-                max_threat = max([c["chi"] for r in runs_data for c in r["comp_metrics"]], default=0.0)
+                max_threat = max([c["chi"] for r in runs_data for c in r.get("comp_metrics", [])], default=0.0)
                 threat_color = "#EF4444" if max_threat > 50 else "#F59E0B"
 
                 c1, c2, c3, c4 = st.columns(4)
@@ -783,7 +785,7 @@ if st.button(" Run ARGOS Matrix"):
                 # Enterprise Deduplication Logic
                 comp_agg = {}
                 for r in runs_data:
-                    for c in r["comp_metrics"]:
+                    for c in r.get("comp_metrics", []):
                         raw_name = c["name"]
                         cleaned = clean_entity_name(raw_name)
                         
