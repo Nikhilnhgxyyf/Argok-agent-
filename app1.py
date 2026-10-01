@@ -647,7 +647,7 @@ with st.sidebar:
     </div>
     """, unsafe_allow_html=True)
 
-st.markdown("### 📡 Query Simulation")
+st.markdown("###  Query Simulation")
 query = st.text_input("Ask ARGOS:", placeholder="What are the best sustainable waterproof jackets for hiking?", key="search_query")
 
 
