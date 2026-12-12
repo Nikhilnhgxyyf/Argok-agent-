@@ -1,0 +1,75 @@
+# ARGOS — AI Search & GEO Intelligence
+
+A local-first Streamlit app that measures how AI answers treat your brand (mentions, recommendations, citations, share of voice versus competitors) and audits website
+technical health for search and AI crawlers. Free and open source; **no paid API is required**.
+
+**What ARGOS deliberately does not do:** invent domain rating / backlinks / referring domains (those show N/A or are omitted), relabel one model's answers as another
+platform's, scrape chatbot websites, or automate consumer chatbot accounts.
+
+## Run it
+
+```bash
+python -m venv .venv && source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env                                      # optional: add a Gemini key / change Ollama model
+streamlit run app.py
+```
+
+Python 3.10+ (tested on 3.11 and 3.13). Data is stored in `data/argos.db` (SQLite); delete the file to reset. Set `ARGOS_DATABASE_URL` to use PostgreSQL (the schema uses
+portable SQLAlchemy Core types; PostgreSQL has not been run in this project).
+
+### AI providers (both optional)
+
+* **Ollama** (local, free): install from ollama.com, `ollama pull llama3.2`, keep `ollama serve` running. The app probes `OLLAMA_HOST` and shows Ollama as ready only if it answers.
+* **Gemini**: put `GEMINI_API_KEY` in `.env` (never in code). The free tier is very limited: `GEMINI_RPM`, per-run and per-day caps protect it. Default model `gemini-3.6-flash` is configurable via `GEMINI_MODEL`.
+* **No provider?** Use AI Visibility → *Import answers* to paste answers you collected yourself from any platform. They are stored as *user-provided* under the platform name you type.
+
+## Using it
+
+1. **Brand Inventory**: your brand, aliases, domain, competitors, topics. 2. **Discovery**: generate unbranded prompts. 3. **AI Visibility**: run or import. 4. **Dashboard / Competitor
+Intelligence / Opportunities / GEO Issues**: read the evidence. 5. **Website Intelligence**: audit a site you own (respects robots.txt, delays, size limits; private addresses blocked). 6. **Reports**: Markdown, HTML, CSV, JSON.
+
+## Layout
+
+```
+app.py                  Streamlit entry (navigation + sidebar)
+argos/config.py         env-based settings        argos/security.py   URL/SSRF validation, text sanitising
+argos/database/         SQLAlchemy Core schema + repository (SQLite pragmas, transactions)
+argos/engines/          deterministic: statistics, brand_detection, geo_scoring, competitor_analysis, crawler, robots, sitemap, technical_audit
+argos/ai/               provider abstraction, Ollama, Gemini, gateway (cache, limits, retries, usage), rate limiter
+argos/services/         workspace, ai_visibility, site_audit, history, dashboard, recommendations, discovery
+argos/components/       Orca-style theme, icons, cards, charts, sidebar      argos/views/   the ten pages
+argos/reports/          escaped Markdown/HTML/CSV/JSON export
+argos/vendor/open_seo_crawler/   MIT modules vendored verbatim (commit SHA + hashes in UPSTREAM.md)
+docs/                   AUDIT.md, OPEN_SEO_CRAWLER_EVALUATION.md, METHODOLOGY.md      tests/   pytest suite
+```
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+508 tests: statistics (hand-computed and published reference values), detection, scoring, database persistence across a real restart, SSRF/DNS-rebinding/redirect/size guards
+(local servers and trustme TLS), crawler robots/rate-limit behaviour, vendored-module provenance and upstream suites, AI layer with fakes, services, reports (hostile-input escaping),
+and Streamlit `AppTest` smoke tests for every page.
+
+## What has and has not been verified (please read)
+
+Verified by tests in a sandbox: everything above, plus every page rendering in headless Chromium against seeded fake data.
+
+**Not verified:**
+* **Live Gemini and Ollama calls.** The sandbox had no API key and no Ollama server. Both providers are tested only against fakes/mock transports. Expect to debug first real contact
+  (e.g. the default Gemini model name came from the original script and was not checked against Google's current list).
+* **Crawling the real internet.** Crawler behaviour is tested against local servers only.
+* **PostgreSQL.** The schema is written to be portable but was never executed on PostgreSQL.
+* **Detector accuracy.** Rule-based detection has no measured accuracy until you label responses; scores are only as good as that.
+* **Scoring weights** are conventions. Do not present the GEO score as a validated industry measure.
+* The UI is a close reproduction of the supplied Orca screenshot, checked by eye against screenshots, not pixel-diffed.
+* Fonts: Inter is requested from Google Fonts; offline, the system font is used.
+
+## Credits
+
+Flamingo Group — Nikhil Sonar (CS, SIEM), Devashish Swami (AI, SIEM), Tushar Ahire (IT, SIEM). Crawler checks reuse MIT-licensed code from
+[Open SEO Crawler](https://github.com/puneetindersingh/open-seo-crawler) by Puneet Inder Singh (pinned commit in `argos/vendor/open_seo_crawler/UPSTREAM.md`).
