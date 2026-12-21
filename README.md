@@ -15,8 +15,13 @@ cp .env.example .env                                      # optional: add a Gemi
 streamlit run app.py
 ```
 
-Python 3.10+ (tested on 3.11 and 3.13). Data is stored in `data/argos.db` (SQLite); delete the file to reset. Set `ARGOS_DATABASE_URL` to use PostgreSQL (the schema uses
-portable SQLAlchemy Core types; PostgreSQL has not been run in this project).
+Python 3.10+ (tested on 3.11 and 3.13). Data is stored in `data/argos.db` (SQLite); delete the file to reset. Set `DATABASE_URL` (or `ARGOS_DATABASE_URL`) to use PostgreSQL, for example a free Supabase/Neon
+database (tested against a real PostgreSQL server; libSQL/Turso is accepted but untested). Settings → Data exports/restores workspace backups (`.json`).
+Environment variables win over Streamlit secrets, which win over defaults.
+
+### Hosting
+
+Streamlit needs a Python server: **Netlify and Vercel cannot host it**. See `docs/DEPLOY.md` (Streamlit Community Cloud steps, password gate `ARGOS_APP_PASSWORD`, storage caveats).
 
 ### AI providers (both optional)
 
@@ -26,7 +31,8 @@ portable SQLAlchemy Core types; PostgreSQL has not been run in this project).
 
 ## Using it
 
-1. **Brand Inventory**: your brand, aliases, domain, competitors, topics. 2. **Discovery**: generate unbranded prompts. 3. **AI Visibility**: run or import. 4. **Dashboard / Competitor
+1. **Brand Inventory**: your brand, aliases, domain, competitors, topics (aliases identify the brand; topics describe the category). 2. **Discovery**: five starter prompts are
+created from your topics; edit, delete or generate more. In **AI Visibility**, keep *Google Search grounding* on if you want Citation Rate, and use *Quick Test* to check a provider with one prompt. 3. **AI Visibility**: run or import. 4. **Dashboard / Competitor
 Intelligence / Opportunities / GEO Issues**: read the evidence. 5. **Website Intelligence**: audit a site you own (respects robots.txt, delays, size limits; private addresses blocked). 6. **Reports**: Markdown, HTML, CSV, JSON.
 
 ## Layout
@@ -38,7 +44,7 @@ argos/database/         SQLAlchemy Core schema + repository (SQLite pragmas, tra
 argos/engines/          deterministic: statistics, brand_detection, geo_scoring, competitor_analysis, crawler, robots, sitemap, technical_audit
 argos/ai/               provider abstraction, Ollama, Gemini, gateway (cache, limits, retries, usage), rate limiter
 argos/services/         workspace, ai_visibility, site_audit, history, dashboard, recommendations, discovery
-argos/components/       Orca-style theme, icons, cards, charts, sidebar      argos/views/   the ten pages
+argos/components/       Cream-studio theme, icons, cards, charts, sidebar    argos/views/   the ten pages
 argos/reports/          escaped Markdown/HTML/CSV/JSON export
 argos/vendor/open_seo_crawler/   MIT modules vendored verbatim (commit SHA + hashes in UPSTREAM.md)
 docs/                   AUDIT.md, OPEN_SEO_CRAWLER_EVALUATION.md, METHODOLOGY.md      tests/   pytest suite
@@ -51,7 +57,7 @@ pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-508 tests: statistics (hand-computed and published reference values), detection, scoring, database persistence across a real restart, SSRF/DNS-rebinding/redirect/size guards
+608 tests (604 run by default; 4 PostgreSQL tests run only when the optional `pgserver` package is installed): statistics (hand-computed and published reference values), detection, scoring, database persistence across a real restart, SSRF/DNS-rebinding/redirect/size guards
 (local servers and trustme TLS), crawler robots/rate-limit behaviour, vendored-module provenance and upstream suites, AI layer with fakes, services, reports (hostile-input escaping),
 and Streamlit `AppTest` smoke tests for every page.
 
@@ -60,13 +66,17 @@ and Streamlit `AppTest` smoke tests for every page.
 Verified by tests in a sandbox: everything above, plus every page rendering in headless Chromium against seeded fake data.
 
 **Not verified:**
-* **Live Gemini and Ollama calls.** The sandbox had no API key and no Ollama server. Both providers are tested only against fakes/mock transports. Expect to debug first real contact
-  (e.g. the default Gemini model name came from the original script and was not checked against Google's current list).
+* **Live Gemini and Ollama calls.** The sandbox had no API key and no Ollama server. Gemini is tested through the real `google-genai` SDK with only the HTTP layer mocked; Ollama
+  against real local sockets and a stand-in server. Neither is a live test. The default model name was checked against Google's documentation, not by calling it.
 * **Crawling the real internet.** Crawler behaviour is tested against local servers only.
-* **PostgreSQL.** The schema is written to be portable but was never executed on PostgreSQL.
+* **Supabase / Neon / Turso specifically.** PostgreSQL itself was exercised (schema, runs, backups, rollback) on an embedded real PostgreSQL server; hosted services, pgbouncer
+  behaviour and libSQL were not.
+* **Streamlit Community Cloud.** The app boots from a clean Python 3.11 environment, but a cloud deployment was never observed (earlier "Error running app" cause unknown: read the Logs).
+* **Phones.** The mobile quick-jump and touch-sized controls are covered by CSS and AppTest, not by testing on a physical device.
 * **Detector accuracy.** Rule-based detection has no measured accuracy until you label responses; scores are only as good as that.
 * **Scoring weights** are conventions. Do not present the GEO score as a validated industry measure.
-* The UI is a close reproduction of the supplied Orca screenshot, checked by eye against screenshots, not pixel-diffed.
+* The UI matches the ARGOS website (cream `#F8F7F4` canvas, ink, hairline borders, agent colour accents). Tokens live in `argos/components/theme.py`; checked by eye in a headless browser, not pixel-diffed.
+* The website opens this app with `?agent=` / `?view=` links (see `argos/components/deeplink.py`); `?tier=` is deliberately ignored.
 * Fonts: Inter is requested from Google Fonts; offline, the system font is used.
 
 ## Credits
